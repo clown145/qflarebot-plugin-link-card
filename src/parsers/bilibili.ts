@@ -19,6 +19,7 @@ interface BiliViewResponse {
     pic?: string
     desc?: string
     tname?: string
+    tname_v2?: string
     duration?: number
     pubdate?: number
     owner?: { name?: string }
@@ -79,6 +80,8 @@ function isBilibiliInvalidPage(title: string | undefined, finalUrl: string): boo
   )
 }
 
+const BILIBILI_API_UA = 'qflarebot-plugin-link-card/0.1'
+
 export async function parseBilibili(
   target: Extract<ExtractedTarget, { site: 'bilibili' }>,
   options: ParseRuntimeOptions,
@@ -92,23 +95,16 @@ export async function parseBilibili(
     const resolved = await resolveSafeRedirect(target.rawUrl, {
       timeoutMs: redirectTimeout,
       allowHttp: false,
+      headers: { 'user-agent': BILIBILI_API_UA },
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     })
     const ids = extractVideoIdFromUrl(resolved)
     if (!ids) {
-      throw new ParseError('unsupported', '该 b23 短链不是 B 站视频页面')
+      throw new ParseError('unsupported', '该短链不是 B 站视频页面')
     }
     bvid = ids.bvid
     aid = ids.aid
-  }
-
-  const headers: Record<string, string> = {
-    referer: 'https://www.bilibili.com/',
-    accept: 'application/json, text/plain, */*',
-  }
-  if (options.config.bilibili_cookie) {
-    headers.cookie = options.config.bilibili_cookie
   }
 
   const query = bvid ? `bvid=${encodeURIComponent(bvid)}` : `aid=${encodeURIComponent(aid ?? '')}`
@@ -116,14 +112,35 @@ export async function parseBilibili(
   const apiTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline)
   if (apiTimeout <= 0) throw new ParseError('upstream', '解析时间预算已耗尽')
 
-  const res = await fetchSafeText(apiUrl, {
-    timeoutMs: apiTimeout,
-    maxBytes: 256 * 1024,
-    allowHttp: false,
-    headers,
-    ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-  })
+  // 无 Cookie 时使用干净的非浏览器 UA（不伪造 Chrome UA/Referer），避免触发 B 站 -412 伪造浏览器风控
+  const requestApi = (withCookie: boolean) => {
+    const headers: Record<string, string> = withCookie
+      ? {
+          referer: 'https://www.bilibili.com/',
+          accept: 'application/json, text/plain, */*',
+          cookie: options.config.bilibili_cookie,
+        }
+      : {
+          'user-agent': BILIBILI_API_UA,
+          accept: 'application/json',
+        }
+    return fetchSafeText(apiUrl, {
+      timeoutMs: computeRemainingTimeout(options.config.request_timeout_ms, options.deadline),
+      maxBytes: 256 * 1024,
+      allowHttp: false,
+      headers,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    })
+  }
+
+  let res = await requestApi(Boolean(options.config.bilibili_cookie))
+  if (options.config.bilibili_cookie && (!res.ok || !res.text.trimStart().startsWith('{'))) {
+    const retryTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline)
+    if (retryTimeout > 1000) {
+      res = await requestApi(false)
+    }
+  }
 
   if (res.ok && !res.truncated) {
     try {
@@ -158,6 +175,7 @@ export async function parseBilibili(
 
         const coverUrl = upgradeHttps(d.pic)
         const publishedAt = formatDateFromUnix(d.pubdate)
+        const category = d.tname?.trim() || d.tname_v2?.trim() || undefined
         return {
           site: 'bilibili',
           siteLabel: 'B站',
@@ -167,7 +185,7 @@ export async function parseBilibili(
           title: normalizeSingleLine(videoTitle, 140),
           ...(d.owner?.name ? { author: normalizeSingleLine(d.owner.name, 60) } : {}),
           ...(publishedAt ? { publishedAt } : {}),
-          ...(d.tname ? { category: d.tname } : {}),
+          ...(category ? { category } : {}),
           metrics,
           ...(desc ? { abstract: clipText(desc, 1200) } : {}),
           ...(contextParts.length > 0 ? { summaryContext: contextParts.join('\n\n') } : {}),

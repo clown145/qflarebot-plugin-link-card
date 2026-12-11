@@ -5,7 +5,7 @@ import type { ExtractedTarget } from './types.js'
  * 清单预筛正则 1（大小写不敏感 `/i`）：仅匹配四大站 URL 与裸 arXiv 编号。
  */
 export const URL_TRIGGER_REGEX_PATTERN =
-  '(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|b23\\.tv\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)'
+  '(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\\/)?video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|(?:b23\\.tv|bili2233\\.cn|acg\\.tv)\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)'
 
 /**
  * 清单预筛正则 2（大小写敏感，无 `/i`）：严格匹配 Base58 裸 BV 号，
@@ -107,9 +107,9 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
   const host = parsed.hostname.toLowerCase()
   const path = parsed.pathname
 
-  // 1. B 站视频与短链
+  // 1. B 站视频与短链（含带语言前缀路径 /zh-Hans/video/... 及 b23.tv / bili2233.cn / acg.tv 短链）
   if (host === 'bilibili.com' || host === 'www.bilibili.com' || host === 'm.bilibili.com') {
-    const bvMatch = /^\/video\/(BV[0-9A-Za-z]{10})(?:\/|$)/i.exec(path)
+    const bvMatch = /^(?:\/[a-z]{2}(?:-[A-Za-z]{2,4})?)?\/video\/(BV[0-9A-Za-z]{10})(?:\/|$)/i.exec(path)
     if (bvMatch) {
       const bvid = `BV${bvMatch[1]!.slice(2)}`
       return {
@@ -120,7 +120,7 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
         dedupeKey: `bilibili:${bvid}`,
       }
     }
-    const avMatch = /^\/video\/av(\d+)(?:\/|$)/i.exec(path)
+    const avMatch = /^(?:\/[a-z]{2}(?:-[A-Za-z]{2,4})?)?\/video\/av(\d+)(?:\/|$)/i.exec(path)
     if (avMatch) {
       const aid = avMatch[1]!
       return {
@@ -133,14 +133,14 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
     }
     return null
   }
-  if (host === 'b23.tv') {
+  if (host === 'b23.tv' || host === 'bili2233.cn' || host === 'acg.tv') {
     const shortMatch = /^\/([0-9A-Za-z_-]{4,32})(?:\/|$)/.exec(path)
     if (shortMatch) {
       return {
         site: 'bilibili',
         kind: 'short',
-        rawUrl: `https://b23.tv/${shortMatch[1]!}`,
-        dedupeKey: `bilibili:b23:${shortMatch[1]!}`,
+        rawUrl: `https://${host}/${shortMatch[1]!}`,
+        dedupeKey: `bilibili:short:${host}:${shortMatch[1]!}`,
       }
     }
     return null

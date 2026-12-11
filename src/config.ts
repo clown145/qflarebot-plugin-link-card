@@ -43,6 +43,8 @@ export interface Config {
   bilibili_cookie: string
   /** 知乎 Cookie（可选，提升知乎问答/专栏抓取成功率） */
   zhihu_cookie: string
+  /** 知乎预览服务基地址（可选，如自建 fxzhihu 实例 https://fxzhihu.example.com） */
+  zhihu_preview_base: string
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -64,6 +66,7 @@ export const DEFAULT_CONFIG: Config = {
   github_token: '',
   bilibili_cookie: '',
   zhihu_cookie: '',
+  zhihu_preview_base: '',
 }
 
 export const CONFIG_SCHEMA: JsonSchema = {
@@ -81,7 +84,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
       description: '选择要解析的站点；未选中的站点在自动监听和 `/link` 中均会跳过。',
       items: {
         oneOf: [
-          { const: 'bilibili', title: 'B 站（视频 / b23 短链 / BV 号）' },
+          { const: 'bilibili', title: 'B 站（视频 / b23·bili2233 短链 / BV 号）' },
           { const: 'github', title: 'GitHub（仓库 / Issue / PR / Release）' },
           { const: 'arxiv', title: 'arXiv（论文摘要 / PDF / 编号）' },
           { const: 'zhihu', title: '知乎（问答 / 专栏）' },
@@ -207,7 +210,13 @@ export const CONFIG_SCHEMA: JsonSchema = {
       type: 'string',
       writeOnly: true,
       title: '知乎 Cookie（可选）',
-      description: '知乎反爬严格，填入 `z_c0=...` 等 Cookie 可显著提升抓取成功率。',
+      description: '知乎匿名接口要求登录态（40353），填入浏览器登录后的完整 Cookie（含 `z_c0` / `d_c0`）即可解析问答与专栏。',
+      default: '',
+    },
+    zhihu_preview_base: {
+      type: 'string',
+      title: '知乎预览服务地址（可选）',
+      description: '如不想填写 Cookie，可填入自建的 [fxzhihu](https://github.com/frostming/fxzhihu) 等 OpenGraph 预览服务 HTTPS 基地址（如 `https://fxzhihu.example.com`），插件不会向其发送 Cookie。',
       default: '',
     },
   },
@@ -258,5 +267,6 @@ export function resolveConfig(raw: Partial<Config> | undefined): Config {
     github_token: sanitizeHeaderSecret(c.github_token),
     bilibili_cookie: sanitizeHeaderSecret(c.bilibili_cookie),
     zhihu_cookie: sanitizeHeaderSecret(c.zhihu_cookie),
+    zhihu_preview_base: typeof c.zhihu_preview_base === 'string' ? c.zhihu_preview_base.trim().replace(/\/+$/, '') : '',
   }
 }

@@ -19,7 +19,9 @@ function matchesAnyTrigger(text: string): boolean {
 describe('extractTargets & split trigger regexes', () => {
   it('matches the 4 supported platforms, enforces strict case-sensitive Base58 BV, and ignores generic URLs', () => {
     expect(matchesAnyTrigger('看看这个 https://www.bilibili.com/video/BV1GJ411x7h7/')).toBe(true)
+    expect(matchesAnyTrigger('国际路径 https://www.bilibili.com/zh-Hans/video/BV1NQfVBwEdF')).toBe(true)
     expect(matchesAnyTrigger('短链 https://b23.tv/AbCdEf1')).toBe(true)
+    expect(matchesAnyTrigger('新版短链 https://bili2233.cn/A2uNFCU')).toBe(true)
     expect(matchesAnyTrigger('快看BV1GJ411x7h7太强了')).toBe(true)
     expect(matchesAnyTrigger('项目 https://github.com/QFlareBot/QFlareBot')).toBe(true)
     expect(matchesAnyTrigger('论文 https://arxiv.org/abs/2401.12345')).toBe(true)
@@ -61,13 +63,13 @@ describe('extractTargets & split trigger regexes', () => {
 })
 
 describe('site parsers', () => {
-  it('parses Bilibili video API, resolves b23.tv redirects, and rejects evilbilibili.com redirects', async () => {
-    const mockFetch = vi.fn<typeof fetch>(async (input) => {
+  it('parses Bilibili video API with clean non-browser UA, resolves bili2233.cn & /zh-Hans/video/ redirects, and rejects evilbilibili.com', async () => {
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input)
-      if (url === 'https://b23.tv/short1') {
+      if (url === 'https://bili2233.cn/A2uNFCU') {
         return new Response(null, {
           status: 302,
-          headers: { location: 'https://www.bilibili.com/video/BV1GJ411x7h7?p=1' },
+          headers: { location: 'https://www.bilibili.com/zh-Hans/video/BV1NQfVBwEdF?p=1' },
         })
       }
       if (url === 'https://b23.tv/evil') {
@@ -76,15 +78,20 @@ describe('site parsers', () => {
           headers: { location: 'https://evilbilibili.com/video/BV1GJ411x7h7' },
         })
       }
-      if (url.startsWith('https://api.bilibili.com/x/web-interface/view?bvid=BV1GJ411x7h7')) {
+      if (url.startsWith('https://api.bilibili.com/x/web-interface/view?bvid=BV1NQfVBwEdF')) {
+        const headers = new Headers(init?.headers)
+        // 无 Cookie 必须发干净非浏览器 UA 且不带伪造 Referer，避免触发 -412
+        expect(headers.get('user-agent')).toBe('qflarebot-plugin-link-card/0.1')
+        expect(headers.get('referer')).toBeNull()
         return Response.json({
           code: 0,
           data: {
-            bvid: 'BV1GJ411x7h7',
+            bvid: 'BV1NQfVBwEdF',
             title: '测试视频标题',
             pic: 'http://i0.hdslb.com/bfs/archive/demo.jpg',
             desc: '这是视频简介内容',
-            tname: '科技',
+            tname: '',
+            tname_v2: '音乐',
             duration: 185,
             pubdate: 1700000000,
             owner: { name: '测试UP主' },
@@ -99,10 +106,11 @@ describe('site parsers', () => {
       return new Response('not found', { status: 404 })
     })
 
-    const target = extractTargets('https://b23.tv/short1', DEFAULT_CONFIG)[0]!
+    const target = extractTargets('https://bili2233.cn/A2uNFCU', DEFAULT_CONFIG)[0]!
     const res = await parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
     expect(res.data.site).toBe('bilibili')
-    expect(res.data.badge).toBe('BV1GJ411x7h7')
+    expect(res.data.badge).toBe('BV1NQfVBwEdF')
+    expect(res.data.category).toBe('音乐')
     expect(res.data.coverUrl).toBe('https://i0.hdslb.com/bfs/archive/demo.jpg')
     expect(res.data.summaryContext).toContain('P2: 实战演示')
 
@@ -232,5 +240,26 @@ describe('site parsers', () => {
       })
     })
     await expect(parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: unhumanRedirectFetch })).rejects.toThrow(ParseError)
+
+    // 配置自建 fxzhihu 预览服务时可绕开 40353 且不转发 zhihu_cookie
+    const previewFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const u = String(input)
+      if (u.includes('zhihu.com/api/')) return new Response('{"error":{"code":40353}}', { status: 403 })
+      if (u === 'https://fx.example.com/question/100/answer/200?redirect=false') {
+        expect(new Headers(init?.headers).get('cookie')).toBeNull()
+        return new Response(
+          '<html><head><meta property="og:title" content="通过 fxzhihu 解析的知乎回答 - 知乎"><meta property="og:description" content="回答精华摘要"><meta property="og:image" content="https://picx.zhimg.com/v2-fx.jpg"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        )
+      }
+      return new Response('not found', { status: 404 })
+    })
+    const fxRes = await parseTarget(target, {
+      config: { ...DEFAULT_CONFIG, zhihu_cookie: 'z_c0=secret', zhihu_preview_base: 'https://fx.example.com/' },
+      fetchImpl: previewFetch,
+    })
+    expect(fxRes.data.title).toBe('通过 fxzhihu 解析的知乎回答')
+    expect(fxRes.data.abstract).toBe('回答精华摘要')
+    expect(fxRes.data.coverNeedsProxy).toBe(true)
   })
 })

@@ -1,6 +1,6 @@
 {
   "name": "link-card",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "apiVersion": 5,
   "permissions": [
     "net",
@@ -36,7 +36,7 @@
   ],
   "regex": [
     {
-      "pattern": "(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|b23\\.tv\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)",
+      "pattern": "(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\\/)?video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|(?:b23\\.tv|bili2233\\.cn|acg\\.tv)\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)",
       "flags": "i",
       "priority": 0,
       "block": false
@@ -90,7 +90,7 @@
           "oneOf": [
             {
               "const": "bilibili",
-              "title": "B 站（视频 / b23 短链 / BV 号）"
+              "title": "B 站（视频 / b23·bili2233 短链 / BV 号）"
             },
             {
               "const": "github",
@@ -245,7 +245,13 @@
         "type": "string",
         "writeOnly": true,
         "title": "知乎 Cookie（可选）",
-        "description": "知乎反爬严格，填入 `z_c0=...` 等 Cookie 可显著提升抓取成功率。",
+        "description": "知乎匿名接口要求登录态（40353），填入浏览器登录后的完整 Cookie（含 `z_c0` / `d_c0`）即可解析问答与专栏。",
+        "default": ""
+      },
+      "zhihu_preview_base": {
+        "type": "string",
+        "title": "知乎预览服务地址（可选）",
+        "description": "如不想填写 Cookie，可填入自建的 [fxzhihu](https://github.com/frostming/fxzhihu) 等 OpenGraph 预览服务 HTTPS 基地址（如 `https://fxzhihu.example.com`），插件不会向其发送 Cookie。",
         "default": ""
       }
     }
@@ -273,7 +279,8 @@
     "request_timeout_ms": 8000,
     "github_token": "",
     "bilibili_cookie": "",
-    "zhihu_cookie": ""
+    "zhihu_cookie": "",
+    "zhihu_preview_base": ""
   },
   "tools": [
     {

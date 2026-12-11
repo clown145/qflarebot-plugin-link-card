@@ -1,5 +1,6 @@
 import { clipText, extractPageMeta, formatZhCount, normalizeSingleLine, stripHtml } from '../html.js'
 import { fetchSafeText } from '../http.js'
+import { assertSafePublicUrl } from '../url-safety.js'
 import {
   computeRemainingTimeout,
   ParseError,
@@ -73,15 +74,81 @@ function formatUnixDate(sec: number | undefined): string | undefined {
 
 function normalizeCover(
   url: string | undefined,
-): { coverUrl: string; coverNeedsProxy: boolean; coverReferer: string } | undefined {
+): { coverUrl: string; coverNeedsProxy?: boolean; coverReferer?: string } | undefined {
   if (!url) return undefined
   const clean = url.startsWith('//') ? `https:${url}` : url
   if (!clean.startsWith('https://') && !clean.startsWith('http://')) return undefined
   const safeUrl = clean.startsWith('http://') ? `https://${clean.slice(7)}` : clean
-  return {
-    coverUrl: safeUrl,
-    coverNeedsProxy: true,
-    coverReferer: 'https://www.zhihu.com/',
+  let isZhimg = false
+  try {
+    isZhimg = new URL(safeUrl).hostname.toLowerCase().endsWith('.zhimg.com')
+  } catch {
+    return undefined
+  }
+  return isZhimg
+    ? { coverUrl: safeUrl, coverNeedsProxy: true, coverReferer: 'https://www.zhihu.com/' }
+    : { coverUrl: safeUrl }
+}
+
+function buildPreviewUrl(previewBase: string, target: Extract<ExtractedTarget, { site: 'zhihu' }>): string | null {
+  if (!previewBase) return null
+  try {
+    const base = assertSafePublicUrl(previewBase, { allowHttp: false })
+    const origin = base.origin + base.pathname.replace(/\/+$/, '')
+    if (target.kind === 'answer') {
+      return `${origin}/question/${encodeURIComponent(target.questionId)}/answer/${encodeURIComponent(target.answerId)}?redirect=false`
+    }
+    if (target.kind === 'question') {
+      return `${origin}/question/${encodeURIComponent(target.questionId)}?redirect=false`
+    }
+    return `${origin}/p/${encodeURIComponent(target.articleId)}?redirect=false`
+  } catch {
+    return null
+  }
+}
+
+async function fetchFromPreviewService(
+  previewUrl: string,
+  target: Extract<ExtractedTarget, { site: 'zhihu' }>,
+  options: ParseRuntimeOptions,
+): Promise<ParsedLinkData | null> {
+  const timeoutMs = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline, 6000)
+  if (timeoutMs <= 0) return null
+  try {
+    // 绝不向第三方预览服务转发 zhihu_cookie
+    const res = await fetchSafeText(previewUrl, {
+      timeoutMs,
+      maxBytes: 128 * 1024,
+      allowHttp: false,
+      headers: {
+        accept: 'text/html,application/xhtml+xml',
+        'user-agent': 'TelegramBot (like TwitterBot)',
+      },
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    })
+    if (!res.ok) return null
+    const meta = extractPageMeta(res.text)
+    const cleanedTitle = meta.title?.replace(/\s*[-–—]\s*(?:知乎|fxzhihu)\s*$/i, '').trim()
+    if (!cleanedTitle || isZhihuBlockPage(cleanedTitle, target.rawUrl)) return null
+    const badge = target.kind === 'article' ? '知乎专栏' : target.kind === 'answer' ? '知乎回答' : '知乎问题'
+    const cover = normalizeCover(meta.image)
+    return {
+      site: 'zhihu',
+      siteLabel: '知乎',
+      badge,
+      canonicalUrl: target.rawUrl,
+      canonicalKey: target.dedupeKey,
+      title: normalizeSingleLine(cleanedTitle, 140),
+      ...(meta.author ? { author: normalizeSingleLine(meta.author, 60) } : {}),
+      metrics: [],
+      ...(meta.description
+        ? { abstract: clipText(meta.description, 1200), summaryContext: clipText(meta.description, 4000) }
+        : {}),
+      ...(cover ?? {}),
+    }
+  } catch {
+    return null
   }
 }
 
@@ -223,7 +290,14 @@ export async function parseZhihu(
     }
   }
 
-  // 2) 降级抓取页面 HTML 提取 OG Meta
+  // 2) 若配置了自建 fxzhihu 等兼容预览服务，优先走预览服务（不透传 zhihu_cookie）
+  const previewUrl = buildPreviewUrl(options.config.zhihu_preview_base, target)
+  if (previewUrl) {
+    const previewed = await fetchFromPreviewService(previewUrl, target, options)
+    if (previewed) return previewed
+  }
+
+  // 3) 降级抓取知乎原页 HTML 提取 OG Meta（配置了 zhihu_cookie 时有效）
   const fallbackTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline, 6000)
   if (fallbackTimeout <= 0) throw new ParseError('blocked', '知乎触发访问限制且剩余时间不足')
 
@@ -241,13 +315,21 @@ export async function parseZhihu(
   })
 
   if (!htmlRes.ok) {
-    throw new ParseError(htmlRes.status === 404 ? 'not_found' : 'blocked', `知乎触发访问限制（HTTP ${htmlRes.status}）`)
+    throw new ParseError(
+      htmlRes.status === 404 ? 'not_found' : 'blocked',
+      htmlRes.status === 404
+        ? '该知乎内容不存在或已删除'
+        : '知乎匿名访问需要登录态（HTTP 403），请在插件配置填写知乎 Cookie 或自建 fxzhihu 预览服务',
+    )
   }
 
   const meta = extractPageMeta(htmlRes.text)
   const cleanedTitle = meta.title?.replace(/\s*[-–—]\s*知乎\s*$/, '').trim()
   if (isZhihuBlockPage(cleanedTitle, htmlRes.url)) {
-    throw new ParseError('blocked', '知乎触发访问限制，未能抓取内容（可在面板选填知乎 Cookie 提升成功率）')
+    throw new ParseError(
+      'blocked',
+      '知乎匿名访问需要登录态或安全验证，请在插件配置填写知乎 Cookie 或自建 fxzhihu 预览服务',
+    )
   }
 
   const badge = target.kind === 'article' ? '知乎专栏' : target.kind === 'answer' ? '知乎回答' : '知乎问题'
