@@ -20,7 +20,6 @@ export interface ToolParseOutput {
   category?: string
   publishedAt?: string
   metrics?: MetricItem[]
-  abstract?: string
   excerpt?: string
   cached?: boolean
   degraded?: boolean
@@ -62,7 +61,7 @@ export function createLinkCardService(
       ...(fetchImpl ? { fetchImpl } : {}),
     })
 
-    // b23 短链展开或仓库改名后可能命中已有缓存，保留已存在的 AI 总结
+    // 重定向规范化或仓库改名后可能命中已有缓存，保留已存在的 AI 总结
     if (!options.forceRefresh && resolved.id !== prelimId) {
       const hit = await loadCard(ctx.db, resolved.id, now)
       if (hit) {
@@ -92,6 +91,7 @@ export function createLinkCardService(
         ...(signal ? { signal } : {}),
       })
       const d: ParsedLinkData = card.data
+      const rawExcerpt = d.summaryContext ?? d.abstract
       return {
         ok: true,
         id: card.id,
@@ -104,10 +104,7 @@ export function createLinkCardService(
         ...(d.category ? { category: d.category } : {}),
         ...(d.publishedAt ? { publishedAt: d.publishedAt } : {}),
         metrics: d.metrics,
-        ...(d.abstract ? { abstract: clipText(d.abstract, 1200) } : {}),
-        ...(d.summaryContext && d.summaryContext !== d.abstract
-          ? { excerpt: clipText(d.summaryContext, 3000) }
-          : {}),
+        ...(rawExcerpt ? { excerpt: clipText(rawExcerpt, 3000) } : {}),
         cached,
         ...(d.degraded ? { degraded: true } : {}),
       }

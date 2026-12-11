@@ -58,7 +58,12 @@ async function readBodyCapped(response: Response, maxBytes: number): Promise<{ t
       if (done) break
       if (!value || value.byteLength === 0) continue
       const remaining = maxBytes - total
-      if (value.byteLength >= remaining) {
+      if (remaining <= 0) {
+        truncated = true
+        await reader.cancel().catch(() => {})
+        break
+      }
+      if (value.byteLength > remaining) {
         chunks.push(value.subarray(0, remaining))
         total += remaining
         truncated = true
@@ -163,49 +168,6 @@ export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = 
     }
 
     throw new Error('重定向次数超出上限')
-  } finally {
-    cleanup()
-  }
-}
-
-/** 安全追踪短链跳转（如 b23.tv / bili2233.cn），只读 Location 头、不下载响应正文，每跳均做 SSRF 校验与跨源凭据剥离。 */
-export async function resolveSafeRedirect(
-  rawUrl: string,
-  options: Pick<SafeFetchOptions, 'timeoutMs' | 'maxRedirects' | 'allowHttp' | 'headers' | 'signal' | 'fetchImpl'> & {
-    /** 命中目标地址格式后提前终止后续跳转（如已解析出 B 站 BV/av 号，避免继续访问 www.bilibili.com 触发 412） */
-    stopWhen?: (url: string) => boolean
-  } = {},
-): Promise<string> {
-  const fetchFn = options.fetchImpl ?? fetch
-  const maxRedirects = options.maxRedirects ?? 3
-  const timeoutMs = options.timeoutMs ?? 6000
-  const allowHttp = options.allowHttp ?? false
-  const { signal, cleanup } = linkAbortSignal(timeoutMs, options.signal)
-
-  try {
-    const initial = assertSafePublicUrl(rawUrl, { allowHttp })
-    let current = initial
-    let sendSensitive = true
-    for (let hop = 0; hop < maxRedirects; hop++) {
-      if (options.stopWhen?.(current.href)) return current.href
-      if (current.origin !== initial.origin || current.protocol !== initial.protocol) {
-        sendSensitive = false
-      }
-      const headers = buildHopHeaders(options.headers, sendSensitive)
-      const res = await fetchFn(current.href, {
-        method: 'GET',
-        headers,
-        redirect: 'manual',
-        signal,
-      })
-      await res.body?.cancel().catch(() => {})
-      if (!isRedirectStatus(res.status)) return current.href
-      const location = res.headers.get('location')
-      if (!location) return current.href
-      current = assertSafePublicUrl(new URL(location, current.href).href, { allowHttp })
-      if (options.stopWhen?.(current.href)) return current.href
-    }
-    return current.href
   } finally {
     cleanup()
   }

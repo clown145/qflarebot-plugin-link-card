@@ -1,9 +1,20 @@
-import { clipText, decodeHtmlEntities, formatCompactCount, normalizeSingleLine } from '../html.js'
+import { clipText, formatCompactCount, normalizeSingleLine, stripHtml } from '../html.js'
 import { fetchSafeText } from '../http.js'
-import { cleanReadmeForSummary } from './github.js'
+import {
+  cleanReadmeForSummary,
+  extractIsoDate,
+  formatAuthorList,
+  formatDataMetricsRow,
+  formatKeyValueRow,
+  formatTagPillsRow,
+  mapHttpStatusToParseError,
+  PLUGIN_USER_AGENT,
+  tryParseJsonObject,
+} from './shared.js'
 import {
   computeRemainingTimeout,
   ParseError,
+  type CardMetaRow,
   type ExtractedTarget,
   type MetricItem,
   type ParsedLinkData,
@@ -15,18 +26,16 @@ const HF_API_MAX_BYTES = 256 * 1024
 const HF_README_MAX_BYTES = 64 * 1024
 const HF_README_TIMEOUT_CAP_MS = 4_000
 
-const YAML_FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?---\r?\n?/
-
 const IGNORED_TAG_PREFIXES = ['region:', 'license:', 'arxiv:', 'base_model:', 'deploy:'] as const
 const IGNORED_TAG_EXACT = new Set(['endpoints_compatible', 'eval-results', 'autotrain_compatible'])
 
-interface HfCardData {
+type HfCardData = {
   title?: string
   license?: string | string[]
   short_description?: string
 }
 
-interface HfModelJson {
+type HfModelJson = {
   id?: string
   modelId?: string
   author?: string
@@ -40,7 +49,7 @@ interface HfModelJson {
   cardData?: HfCardData
 }
 
-interface HfDatasetJson {
+type HfDatasetJson = {
   id?: string
   author?: string
   downloads?: number
@@ -52,7 +61,7 @@ interface HfDatasetJson {
   cardData?: HfCardData
 }
 
-interface HfSpaceJson {
+type HfSpaceJson = {
   id?: string
   author?: string
   sdk?: string | null
@@ -63,11 +72,11 @@ interface HfSpaceJson {
   cardData?: HfCardData
 }
 
-interface HfPaperAuthor {
+type HfPaperAuthor = {
   name?: string
 }
 
-interface HfPaperJson {
+type HfPaperJson = {
   id?: string
   title?: string
   authors?: Array<HfPaperAuthor | string>
@@ -76,16 +85,6 @@ interface HfPaperJson {
   ai_summary?: string | null
   summary?: string | null
   ai_keywords?: string[]
-}
-
-function stripYamlFrontmatter(raw: string): string {
-  return raw.replace(/^\uFEFF/, '').replace(YAML_FRONTMATTER_RE, '')
-}
-
-function extractIsoDate(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  return /^\d{4}-\d{2}-\d{2}/.test(trimmed) ? trimmed.slice(0, 10) : undefined
 }
 
 function encodeRepoPath(repoId: string): string {
@@ -116,8 +115,16 @@ function extractLicense(tags: unknown, cardData?: HfCardData): string | undefine
   return undefined
 }
 
-function extractDisplayTags(tags: unknown): string | undefined {
+function extractDisplayTags(
+  tags: unknown,
+  exclude: ReadonlyArray<string | null | undefined> = [],
+): string | undefined {
   if (!Array.isArray(tags)) return undefined
+  const excluded = new Set(
+    exclude
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim().toLowerCase()),
+  )
   const out: string[] = []
   const seen = new Set<string>()
   for (const raw of tags) {
@@ -125,6 +132,7 @@ function extractDisplayTags(tags: unknown): string | undefined {
     const tag = raw.trim()
     if (!tag) continue
     const lower = tag.toLowerCase()
+    if (excluded.has(lower)) continue
     if (IGNORED_TAG_EXACT.has(lower)) continue
     if (IGNORED_TAG_PREFIXES.some((prefix) => lower.startsWith(prefix))) continue
     if (seen.has(lower)) continue
@@ -136,16 +144,19 @@ function extractDisplayTags(tags: unknown): string | undefined {
 }
 
 function cleanHfDescription(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined
-  const trimmed = stripYamlFrontmatter(raw).trim()
-  if (!trimmed) return undefined
-  const cleaned = cleanReadmeForSummary(trimmed)
-  const text = decodeHtmlEntities(cleaned.replace(/<\/?[a-z][a-z0-9-]*\b[^>]*>/gi, ' '))
+  if (typeof raw !== 'string' || !raw.trim()) return undefined
+  const cleaned = cleanReadmeForSummary(raw, { stripYamlFrontmatter: true })
+  if (!cleaned) return undefined
+  const text = stripHtml(cleaned)
   const clipped = clipText(text, 1000)
   return clipped || undefined
 }
 
-async function fetchHfJson<T>(url: string, label: string, options: ParseRuntimeOptions): Promise<T> {
+async function fetchHfJson<T extends Record<string, unknown>>(
+  url: string,
+  label: string,
+  options: ParseRuntimeOptions,
+): Promise<T> {
   const timeoutMs = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline)
   if (timeoutMs <= 0) {
     throw new ParseError('upstream', 'Hugging Face 解析时间预算已耗尽')
@@ -155,33 +166,28 @@ async function fetchHfJson<T>(url: string, label: string, options: ParseRuntimeO
     timeoutMs,
     maxBytes: HF_API_MAX_BYTES,
     allowHttp: false,
-    headers: { accept: 'application/json' },
+    headers: {
+      accept: 'application/json',
+      'user-agent': PLUGIN_USER_AGENT,
+    },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   })
 
   if (!res.ok) {
-    if (res.status === 404) {
-      throw new ParseError('not_found', `该 Hugging Face ${label}不存在或未公开`)
-    }
-    if (res.status === 401 || res.status === 403) {
-      throw new ParseError('blocked', `该 Hugging Face ${label}需要授权访问或受限（HTTP ${res.status}）`)
-    }
-    if (res.status === 429) {
-      throw new ParseError('rate_limit', 'Hugging Face 接口触发限流，请稍后再试')
-    }
-    throw new ParseError('upstream', `Hugging Face 接口返回异常（HTTP ${res.status}）`)
+    throw mapHttpStatusToParseError(res.status, {
+      notFound: `该 Hugging Face ${label}不存在或未公开`,
+      blocked: `该 Hugging Face ${label}需要授权访问或受限（HTTP ${res.status}）`,
+      rateLimit: 'Hugging Face 接口触发限流，请稍后再试',
+      upstream: `Hugging Face 接口返回异常（HTTP ${res.status}）`,
+    })
   }
 
-  if (res.truncated || !res.text.trim()) {
-    throw new ParseError('upstream', `Hugging Face ${label}接口响应不完整`)
-  }
-
-  try {
-    return JSON.parse(res.text) as T
-  } catch {
+  const parsed = tryParseJsonObject<T>(res.text, res.truncated)
+  if (!parsed) {
     throw new ParseError('upstream', `Hugging Face ${label}接口返回数据无法解析`)
   }
+  return parsed
 }
 
 export async function parseHuggingFace(
@@ -191,14 +197,18 @@ export async function parseHuggingFace(
   if (target.kind === 'paper') {
     const apiUrl = `https://huggingface.co/api/papers/${encodeURIComponent(target.paperId)}`
     const d = await fetchHfJson<HfPaperJson>(apiUrl, '论文', options)
-    const paperId = d.id?.trim() || target.paperId
-    const title = normalizeSingleLine(d.title?.trim() || `Hugging Face Paper ${paperId}`, 200)
+    const paperId = (typeof d.id === 'string' && d.id.trim()) || target.paperId
+    const title = normalizeSingleLine(
+      (typeof d.title === 'string' && d.title.trim()) || `Hugging Face Paper ${paperId}`,
+      200,
+    )
 
-    const authorNames = (d.authors ?? [])
-      .map((a) => (typeof a === 'string' ? a.trim() : typeof a?.name === 'string' ? a.name.trim() : ''))
-      .filter(Boolean)
-    const author =
-      authorNames.length > 4 ? `${authorNames.slice(0, 4).join(', ')} et al.` : authorNames.join(', ') || undefined
+    const authorNames = Array.isArray(d.authors)
+      ? d.authors
+          .map((a) => (typeof a === 'string' ? a.trim() : typeof a?.name === 'string' ? a.name.trim() : ''))
+          .filter(Boolean)
+      : []
+    const author = formatAuthorList(authorNames, 4)
 
     const publishedAt = extractIsoDate(d.publishedAt)
     const metrics: MetricItem[] = []
@@ -226,7 +236,7 @@ export async function parseHuggingFace(
     return {
       site: 'huggingface',
       siteLabel: 'Hugging Face',
-      badge: `Paper · ${paperId}`,
+      badge: paperId,
       canonicalUrl: `https://huggingface.co/papers/${encodeURIComponent(paperId)}`,
       canonicalKey: `hf:paper:${paperId.toLowerCase()}`,
       title,
@@ -236,7 +246,7 @@ export async function parseHuggingFace(
       metrics,
       ...(abstract ? { abstract } : {}),
       ...(fullSummary ? { summaryContext: fullSummary } : {}),
-      hfMeta: { kind: 'paper' },
+      hfMeta: { kind: 'paper', repoId: paperId },
     }
   }
 
@@ -247,8 +257,8 @@ export async function parseHuggingFace(
   if (target.kind === 'dataset') {
     const apiUrl = `https://huggingface.co/api/datasets/${ownerEnc}/${repoEnc}`
     const d = await fetchHfJson<HfDatasetJson>(apiUrl, '数据集', options)
-    const repoId = d.id?.trim() || fallbackRepoId
-    const author = d.author?.trim() || repoId.split('/')[0] || target.owner
+    const repoId = (typeof d.id === 'string' && d.id.trim()) || fallbackRepoId
+    const author = (typeof d.author === 'string' && d.author.trim()) || repoId.split('/')[0] || target.owner
     const publishedAt = extractIsoDate(d.lastModified)
     const license = extractLicense(d.tags, d.cardData)
     const category = extractDisplayTags(d.tags)
@@ -265,7 +275,7 @@ export async function parseHuggingFace(
     return {
       site: 'huggingface',
       siteLabel: 'Hugging Face',
-      badge: `Dataset · ${repoId}`,
+      badge: repoId,
       canonicalUrl: `https://huggingface.co/datasets/${encodeRepoPath(repoId)}`,
       canonicalKey: `hf:dataset:${repoId.toLowerCase()}`,
       title: normalizeSingleLine(repoId, 140),
@@ -281,27 +291,30 @@ export async function parseHuggingFace(
   if (target.kind === 'space') {
     const apiUrl = `https://huggingface.co/api/spaces/${ownerEnc}/${repoEnc}`
     const d = await fetchHfJson<HfSpaceJson>(apiUrl, 'Space', options)
-    const repoId = d.id?.trim() || fallbackRepoId
-    const author = d.author?.trim() || repoId.split('/')[0] || target.owner
+    const repoId = (typeof d.id === 'string' && d.id.trim()) || fallbackRepoId
+    const author = (typeof d.author === 'string' && d.author.trim()) || repoId.split('/')[0] || target.owner
     const publishedAt = extractIsoDate(d.lastModified)
     const license = extractLicense(d.tags, d.cardData)
-    const category = extractDisplayTags(d.tags)
+    const sdk = typeof d.sdk === 'string' ? d.sdk.trim() : ''
+    const category = extractDisplayTags(d.tags, [sdk])
     const abstract = cleanHfDescription(d.cardData?.short_description)
 
     const metrics: MetricItem[] = []
     const likes = formatCompactCount(d.likes)
     if (likes) metrics.push({ label: '点赞', value: likes })
-    if (d.sdk?.trim()) metrics.push({ label: '框架', value: d.sdk.trim() })
-    if (d.runtime?.stage?.trim()) metrics.push({ label: '状态', value: d.runtime.stage.trim() })
+    if (sdk) metrics.push({ label: '框架', value: sdk })
+    if (typeof d.runtime?.stage === 'string' && d.runtime.stage.trim()) {
+      metrics.push({ label: '状态', value: d.runtime.stage.trim() })
+    }
     if (license) metrics.push({ label: '协议', value: license })
 
     return {
       site: 'huggingface',
       siteLabel: 'Hugging Face',
-      badge: `Space · ${repoId}`,
+      badge: repoId,
       canonicalUrl: `https://huggingface.co/spaces/${encodeRepoPath(repoId)}`,
       canonicalKey: `hf:space:${repoId.toLowerCase()}`,
-      title: normalizeSingleLine(d.cardData?.title?.trim() || repoId, 140),
+      title: normalizeSingleLine((typeof d.cardData?.title === 'string' && d.cardData.title.trim()) || repoId, 140),
       ...(author ? { author } : {}),
       ...(publishedAt ? { publishedAt } : {}),
       ...(category ? { category } : {}),
@@ -314,11 +327,16 @@ export async function parseHuggingFace(
   // 默认：model
   const apiUrl = `https://huggingface.co/api/models/${ownerEnc}/${repoEnc}`
   const d = await fetchHfJson<HfModelJson>(apiUrl, '模型', options)
-  const repoId = d.id?.trim() || d.modelId?.trim() || fallbackRepoId
-  const author = d.author?.trim() || repoId.split('/')[0] || target.owner
+  const repoId =
+    (typeof d.id === 'string' && d.id.trim()) ||
+    (typeof d.modelId === 'string' && d.modelId.trim()) ||
+    fallbackRepoId
+  const author = (typeof d.author === 'string' && d.author.trim()) || repoId.split('/')[0] || target.owner
   const publishedAt = extractIsoDate(d.lastModified)
   const license = extractLicense(d.tags, d.cardData)
-  const category = extractDisplayTags(d.tags)
+  const pipelineTag = typeof d.pipeline_tag === 'string' ? d.pipeline_tag.trim() : ''
+  const libraryName = typeof d.library_name === 'string' ? d.library_name.trim() : ''
+  const category = extractDisplayTags(d.tags, [pipelineTag, libraryName])
   const abstract = cleanHfDescription(d.cardData?.short_description)
 
   const metrics: MetricItem[] = []
@@ -326,15 +344,15 @@ export async function parseHuggingFace(
   const likes = formatCompactCount(d.likes)
   if (downloads) metrics.push({ label: '下载', value: downloads })
   if (likes) metrics.push({ label: '点赞', value: likes })
-  if (d.pipeline_tag?.trim()) metrics.push({ label: '任务', value: d.pipeline_tag.trim() })
-  if (d.library_name?.trim()) metrics.push({ label: '框架', value: d.library_name.trim() })
+  if (pipelineTag) metrics.push({ label: '任务', value: pipelineTag })
+  if (libraryName) metrics.push({ label: '框架', value: libraryName })
   if (license) metrics.push({ label: '协议', value: license })
   if (d.gated) metrics.push({ label: '状态', value: 'Gated' })
 
   return {
     site: 'huggingface',
     siteLabel: 'Hugging Face',
-    badge: `Model · ${repoId}`,
+    badge: repoId,
     canonicalUrl: `https://huggingface.co/${encodeRepoPath(repoId)}`,
     canonicalKey: `hf:model:${repoId.toLowerCase()}`,
     title: normalizeSingleLine(repoId, 140),
@@ -374,14 +392,16 @@ export async function fetchHuggingFaceReadme(
       timeoutMs,
       maxBytes: HF_README_MAX_BYTES,
       allowHttp: false,
-      headers: { accept: 'text/plain, text/markdown' },
+      headers: {
+        accept: 'text/plain, text/markdown',
+        'user-agent': PLUGIN_USER_AGENT,
+      },
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     })
     if (!res.ok || !res.text.trim()) return undefined
-    const body = stripYamlFrontmatter(res.text).trim()
-    if (!body) return undefined
-    return cleanReadmeForSummary(body)
+    const cleaned = cleanReadmeForSummary(res.text, { stripYamlFrontmatter: true })
+    return cleaned || undefined
   } catch {
     return undefined
   }
@@ -395,6 +415,42 @@ export const huggingfaceParser: SiteParserModule<'huggingface'> = {
     const meta = data.hfMeta
     if (!meta || meta.kind === 'paper' || !meta.repoId) return undefined
     return fetchHuggingFaceReadme(meta.kind, meta.repoId, options)
+  },
+  formatCard(data, helpers) {
+    const hfKind = data.hfMeta?.kind ?? 'model'
+    const kindLabel =
+      hfKind === 'dataset' ? '数据集' : hfKind === 'space' ? 'Space' : hfKind === 'paper' ? '论文' : '模型'
+    const cleanId =
+      data.hfMeta?.repoId ?? data.badge.replace(/^(?:Paper|Model|Dataset|Space)\s*·\s*/i, '')
+
+    const subtitle =
+      hfKind === 'paper'
+        ? data.publishedAt
+          ? `Hugging Face 论文 · ${cleanId} · ${data.publishedAt}`
+          : `Hugging Face 论文 · ${cleanId}`
+        : data.publishedAt
+          ? `Hugging Face ${kindLabel} · 更新 ${data.publishedAt}`
+          : `Hugging Face ${kindLabel}`
+    const summarySubtitle =
+      hfKind === 'paper' ? `Hugging Face 论文 · ${cleanId}` : `Hugging Face · ${cleanId}`
+
+    const metaRows: CardMetaRow[] = []
+    if (hfKind === 'paper' && data.author) {
+      const row = formatKeyValueRow([{ label: '作者', value: data.author }], helpers)
+      if (row) metaRows.push(row)
+    }
+    const dataRow = formatDataMetricsRow(data.metrics, helpers)
+    if (dataRow) metaRows.push(dataRow)
+
+    const tagRow = formatTagPillsRow(data.category, helpers)
+    if (tagRow) metaRows.push(tagRow)
+
+    return {
+      subtitle,
+      summarySubtitle,
+      metaRows,
+      quoteFirst: hfKind !== 'paper',
+    }
   },
   summaryPrompt(data) {
     const kind = data.hfMeta?.kind

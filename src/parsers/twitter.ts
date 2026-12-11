@@ -1,8 +1,17 @@
 import { clipText, formatCompactCount, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
+  extractIsoDate,
+  formatDataMetricsRow,
+  mapHttpStatusToParseError,
+  pickAllowedHttpsImage,
+  PLUGIN_USER_AGENT,
+  tryParseJsonObject,
+} from './shared.js'
+import {
   computeRemainingTimeout,
   ParseError,
+  type CardMetaRow,
   type ExtractedTarget,
   type MetricItem,
   type ParsedLinkData,
@@ -10,38 +19,38 @@ import {
   type SiteParserModule,
 } from './types.js'
 
-const USER_AGENT = 'qflarebot-plugin-link-card/0.2'
+const PROXY_IMAGE_HOST_SUFFIXES = ['.twimg.com'] as const
 
-interface FxTwitterAuthor {
+type FxTwitterAuthor = {
   name?: string
   screen_name?: string
 }
 
-interface FxTwitterMediaPhoto {
+type FxTwitterMediaPhoto = {
   url?: string
 }
 
-interface FxTwitterMediaVideo {
+type FxTwitterMediaVideo = {
   thumbnail_url?: string
 }
 
-interface FxTwitterMediaItem {
+type FxTwitterMediaItem = {
   type?: string
   url?: string
   thumbnail_url?: string
 }
 
-interface FxTwitterMedia {
+type FxTwitterMedia = {
   photos?: FxTwitterMediaPhoto[]
   videos?: FxTwitterMediaVideo[]
   all?: FxTwitterMediaItem[]
 }
 
-interface FxTwitterArticleBlock {
+type FxTwitterArticleBlock = {
   text?: string
 }
 
-interface FxTwitterArticle {
+type FxTwitterArticle = {
   title?: string
   preview_text?: string
   content?: {
@@ -54,11 +63,11 @@ interface FxTwitterArticle {
   }
 }
 
-interface FxTwitterCommunityNote {
+type FxTwitterCommunityNote = {
   text?: string
 }
 
-interface FxTwitterTweet {
+type FxTwitterTweet = {
   id?: string
   text?: string
   created_at?: string
@@ -74,20 +83,10 @@ interface FxTwitterTweet {
   community_note?: FxTwitterCommunityNote
 }
 
-interface FxTwitterResponse {
+type FxTwitterResponse = {
   code?: number
   message?: string
   tweet?: FxTwitterTweet
-}
-
-function tryParseJson<T>(text: string, truncated: boolean): T | null {
-  if (truncated || !text) return null
-  try {
-    const parsed: unknown = JSON.parse(text)
-    return typeof parsed === 'object' && parsed !== null ? (parsed as T) : null
-  } catch {
-    return null
-  }
 }
 
 function formatPublishedDate(timestamp?: number, createdAt?: string): string | undefined {
@@ -98,30 +97,11 @@ function formatPublishedDate(timestamp?: number, createdAt?: string): string | u
     }
   }
   if (typeof createdAt === 'string' && createdAt.trim()) {
-    const trimmed = createdAt.trim()
-    const date = new Date(trimmed)
+    const iso = extractIsoDate(createdAt)
+    if (iso) return iso
+    const date = new Date(createdAt.trim())
     if (!Number.isNaN(date.getTime())) {
       return date.toISOString().slice(0, 10)
-    }
-    const isoPrefix = /^\d{4}-\d{2}-\d{2}/.exec(trimmed)
-    if (isoPrefix) return isoPrefix[0]
-  }
-  return undefined
-}
-
-function pickTwimgHttpsUrl(candidates: Array<string | undefined>): string | undefined {
-  for (const raw of candidates) {
-    const trimmed = raw?.trim()
-    if (!trimmed) continue
-    try {
-      const parsed = new URL(trimmed)
-      if (parsed.protocol !== 'https:') continue
-      const host = parsed.hostname.replace(/\.+$/, '').toLowerCase()
-      if (!host.endsWith('.twimg.com')) continue
-      if (/\.(?:mp4|m3u8|webm)$/i.test(parsed.pathname)) continue
-      return parsed.href
-    } catch {
-      // 忽略无效图片地址
     }
   }
   return undefined
@@ -141,30 +121,34 @@ export async function parseTwitter(
     allowHttp: false,
     headers: {
       accept: 'application/json',
-      'user-agent': USER_AGENT,
+      'user-agent': PLUGIN_USER_AGENT,
     },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   })
 
-  if (res.status === 404) {
-    throw new ParseError('not_found', '该 X / 推文不存在或已设为私密')
-  }
-  if (res.status === 401 || res.status === 403) {
-    throw new ParseError('blocked', '该 X / 推文受限或需要登录才能查看')
-  }
-  if (res.status === 429) {
-    throw new ParseError('rate_limit', 'X / Twitter 解析接口触发限流，请稍后再试')
-  }
   if (!res.ok) {
-    throw new ParseError('upstream', `X / Twitter 接口返回异常（HTTP ${res.status}）`)
+    throw mapHttpStatusToParseError(res.status, {
+      notFound: '该 X / 推文不存在或已设为私密',
+      blocked: '该 X / 推文受限或需要登录才能查看',
+      rateLimit: 'X / Twitter 解析接口触发限流，请稍后再试',
+      upstream: `X / Twitter 接口返回异常（HTTP ${res.status}）`,
+    })
   }
 
-  const json = tryParseJson<FxTwitterResponse>(res.text, res.truncated)
+  const json = tryParseJsonObject<FxTwitterResponse>(res.text, res.truncated)
   if (!json) {
     throw new ParseError('upstream', 'X / Twitter 接口响应解析失败')
   }
-  if (json.code === 404 || !json.tweet) {
+  if (typeof json.code === 'number' && json.code !== 200) {
+    throw mapHttpStatusToParseError(json.code, {
+      notFound: '该 X / 推文不存在或已设为私密',
+      blocked: '该 X / 推文受限或需要登录才能查看',
+      rateLimit: 'X / Twitter 解析接口触发限流，请稍后再试',
+      upstream: `X / Twitter 接口返回异常（code ${json.code}）`,
+    })
+  }
+  if (!json.tweet || typeof json.tweet !== 'object') {
     throw new ParseError('not_found', '该 X / 推文不存在或已设为私密')
   }
 
@@ -233,13 +217,16 @@ export async function parseTwitter(
   const summaryContext = summaryParts.length > 0 ? clipText(summaryParts.join('\n\n'), 8000) : undefined
 
   const allFirst = tweet.media?.all?.[0]
-  const coverUrl = pickTwimgHttpsUrl([
-    tweet.media?.photos?.[0]?.url,
-    tweet.media?.videos?.[0]?.thumbnail_url,
-    allFirst?.thumbnail_url,
-    allFirst?.type === 'video' ? undefined : allFirst?.url,
-    tweet.article?.cover_media?.media_info?.original_img_url,
-  ])
+  const coverUrl = pickAllowedHttpsImage(
+    [
+      tweet.media?.photos?.[0]?.url,
+      tweet.media?.videos?.[0]?.thumbnail_url,
+      allFirst?.thumbnail_url,
+      allFirst?.type === 'video' ? undefined : allFirst?.url,
+      tweet.article?.cover_media?.media_info?.original_img_url,
+    ],
+    PROXY_IMAGE_HOST_SUFFIXES,
+  )
 
   return {
     site: 'twitter',
@@ -260,9 +247,26 @@ export async function parseTwitter(
 export const twitterParser: SiteParserModule<'twitter'> = {
   site: 'twitter',
   displayName: 'X / Twitter',
-  proxyImageHostSuffixes: ['.twimg.com'],
+  proxyImageHostSuffixes: PROXY_IMAGE_HOST_SUFFIXES,
   parse: parseTwitter,
+  formatCard(data, helpers) {
+    const isArticle = data.badge.startsWith('X 长文')
+    const handle = data.badge.replace(/^X\s*长文\s*·\s*/, '')
+    const subParts: string[] = [isArticle ? data.badge : 'X']
+    if (data.publishedAt) subParts.push(data.publishedAt)
+
+    const metaRows: CardMetaRow[] = []
+    const dataRow = formatDataMetricsRow(data.metrics, helpers)
+    if (dataRow) metaRows.push(dataRow)
+
+    return {
+      subtitle: subParts.join(' · '),
+      summarySubtitle: `X · ${handle}`,
+      metaRows,
+      quoteFirst: true,
+    }
+  },
   summaryPrompt() {
-    return '你正在总结一条 X / Twitter 推文或长文。请用自然流畅的中文分 3 点精炼输出：1) 核心观点；2) 关键信息与细节；3) 背景或延伸结论。若原文为英文或其他外语请直接翻译为自然中文，严禁编造材料中不存在的事实，也不要输出任何网址链接或裸域名。'
+    return '你正在总结一条 X / Twitter 推文或长文。请用自然流畅的中文分 3 点精炼输出：1) 核心观点；2) 关键信息与细节；3) 背景或延伸结论。若原文为英文或其他外语请直接翻译为自然中文。'
   },
 }

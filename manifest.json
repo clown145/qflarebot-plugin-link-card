@@ -1,6 +1,6 @@
 {
   "name": "link-card",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "apiVersion": 5,
   "permissions": [
     "net",
@@ -36,7 +36,7 @@
   ],
   "regex": [
     {
-      "pattern": "(?:https?:\\/\\/(?:(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|mobile\\.)?(?:x|twitter)\\.com|(?:www\\.)?(?:fxtwitter|vxtwitter|fixupx|fixvx)\\.com)\\/[A-Za-z0-9_]+\\/status\\/\\d+|(?:(?:www\\.|m\\.)?youtube\\.com\\/(?:watch\\?[^\\s]*v=[A-Za-z0-9_-]{11}|(?:shorts|live)\\/[A-Za-z0-9_-]{11})|youtu\\.be\\/[A-Za-z0-9_-]{11})|(?:www\\.)?huggingface\\.co\\/(?:(?:datasets|spaces)\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|papers\\/\\d{4}\\.\\d{4,5}|[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|news\\.ycombinator\\.com\\/item\\?[^\\s]*id=\\d+|[a-z]{2,3}(?:-[a-z]{2,6})?(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/[^\\s#?]+|(?:www\\.)?bsky\\.app\\/profile\\/[^\\s\\/]+\\/post\\/[A-Za-z0-9]+)|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)",
+      "pattern": "(?:https?:\\/\\/(?:(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|mobile\\.)?(?:x|twitter)\\.com|(?:www\\.)?(?:fxtwitter|vxtwitter|fixupx|fixvx)\\.com)\\/(?:i\\/web|[A-Za-z0-9_]+)\\/status\\/\\d+|(?:(?:www\\.|m\\.)?youtube\\.com\\/(?:watch\\?[^\\s]*v=[A-Za-z0-9_-]{11}|(?:shorts|live)\\/[A-Za-z0-9_-]{11})|youtu\\.be\\/[A-Za-z0-9_-]{11})|(?:www\\.)?huggingface\\.co\\/(?:(?:datasets|spaces)\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|papers\\/\\d{4}\\.\\d{4,5}|[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|news\\.ycombinator\\.com\\/item\\?[^\\s]*id=\\d+|[a-z]{2,12}(?:-[a-z]{2,12}){0,2}(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/[^\\s#?]+|(?:www\\.)?bsky\\.app\\/profile\\/[^\\s\\/]+\\/post\\/[A-Za-z0-9]+)|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)",
       "flags": "i",
       "priority": 0,
       "block": false
@@ -80,7 +80,7 @@
       "enabled_sites": {
         "type": "array",
         "title": "启用的站点",
-        "description": "选择要解析的站点；未选中的站点在自动监听和 `/link` 中均会跳过。",
+        "description": "选择要解析的站点；未选中的站点在自动监听、`/link`、`/link sum` 与 Agent 工具 `link-card.parse` 中均会跳过。",
         "items": {
           "oneOf": [
             {
@@ -131,7 +131,7 @@
       "parse_bare_arxiv": {
         "type": "boolean",
         "title": "识别裸 arXiv 编号",
-        "description": "自动识别消息中的 `arXiv:2501.12948` 格式论文编号。",
+        "description": "自动识别消息中的 `arXiv:2501.12948` 格式论文编号（同时作用于自动监听、`/link`、`/link sum` 与 Agent 工具）。",
         "default": true
       },
       "max_links_per_message": {
@@ -162,7 +162,7 @@
           }
         ],
         "title": "卡片形态",
-        "description": "QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。",
+        "description": "QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。注意：X / YouTube / Wikipedia / Bluesky 等海外图床封面需 Bot 已配置 `publicUrl` 才能经 Worker 代理发送。",
         "default": "image_and_card"
       },
       "abstract_max_chars": {
@@ -175,8 +175,8 @@
       },
       "ai_summary_enabled": {
         "type": "boolean",
-        "title": "启用「AI 总结」回调按钮",
-        "description": "仅在检测到已安装并启用 `llm` 插件时才会显示按钮；群友不点击不调模型、零费用。",
+        "title": "启用「AI 总结」按钮与指令",
+        "description": "同时控制卡片底部「AI 总结」回调按钮与 `/link sum` 指令；仅在检测到已安装并启用 `llm` 插件时可用，未触发时不调模型、零费用。",
         "default": true
       },
       "llm_model": {
@@ -231,7 +231,7 @@
       "request_timeout_ms": {
         "type": "integer",
         "title": "站点抓取超时（毫秒）",
-        "description": "单个外部站点请求的超时上限（3000–15000 ms）。",
+        "description": "单个外部站点请求的超时上限（3000–15000 ms）；部分内部链路另设更低封顶（封面代理 ≤ 8s、Agent 工具 ≤ 11s、README 按需抓取 ≤ 4s）。",
         "minimum": 3000,
         "maximum": 15000,
         "default": 8000
@@ -240,7 +240,7 @@
         "type": "string",
         "writeOnly": true,
         "title": "GitHub Token（可选）",
-        "description": "未填写时直接解析 GitHub 网页元信息与 raw README（不触碰易 403 限流的匿名 API）；填入只读 PAT 后改走鉴权 API（5,000 次/小时），可补全主语言、Open Issues 与完整 Issue/PR/Release 正文。",
+        "description": "未填写时默认走 GitHub 网页 SSR + raw README，可免鉴权提取 Star、Fork、协议、Topics、简介、PR/Issue 状态与 Release 正文（不触碰易 403 限流的匿名 API）；填入只读 PAT 后改走鉴权 API（5,000 次/小时），可补全主语言、Open Issues、更新时间，以及 Issue/PR 的标签、评论数与完整正文。",
         "default": ""
       }
     }

@@ -1,4 +1,5 @@
 import type { Config, SiteKind } from '../config.js'
+import { GITHUB_RESERVED_OWNERS, WIKI_LANG_PATTERN } from './shared.js'
 import type { ExtractedTarget } from './types.js'
 
 /**
@@ -6,17 +7,7 @@ import type { ExtractedTarget } from './types.js'
  * 普通聊天与通用网页消息不命中正则、零加载插件。
  */
 export const URL_TRIGGER_REGEX_PATTERN =
-  '(?:https?:\\/\\/(?:(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|mobile\\.)?(?:x|twitter)\\.com|(?:www\\.)?(?:fxtwitter|vxtwitter|fixupx|fixvx)\\.com)\\/[A-Za-z0-9_]+\\/status\\/\\d+|(?:(?:www\\.|m\\.)?youtube\\.com\\/(?:watch\\?[^\\s]*v=[A-Za-z0-9_-]{11}|(?:shorts|live)\\/[A-Za-z0-9_-]{11})|youtu\\.be\\/[A-Za-z0-9_-]{11})|(?:www\\.)?huggingface\\.co\\/(?:(?:datasets|spaces)\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|papers\\/\\d{4}\\.\\d{4,5}|[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|news\\.ycombinator\\.com\\/item\\?[^\\s]*id=\\d+|[a-z]{2,3}(?:-[a-z]{2,6})?(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/[^\\s#?]+|(?:www\\.)?bsky\\.app\\/profile\\/[^\\s\\/]+\\/post\\/[A-Za-z0-9]+)|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)'
-
-/** GitHub 顶级非仓库路径黑名单 */
-const GITHUB_RESERVED_OWNERS = new Set([
-  'about', 'account', 'apps', 'blog', 'codespaces', 'collections', 'contact',
-  'customer-stories', 'enterprise', 'events', 'explore', 'features', 'gist',
-  'issues', 'join', 'login', 'logout', 'marketplace', 'new', 'notifications',
-  'organizations', 'orgs', 'packages', 'pricing', 'pulls', 'readme', 'search',
-  'security', 'sessions', 'settings', 'signup', 'site', 'sponsors', 'team',
-  'topics', 'trending', 'users',
-])
+  `(?:https?:\\/\\/(?:(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|mobile\\.)?(?:x|twitter)\\.com|(?:www\\.)?(?:fxtwitter|vxtwitter|fixupx|fixvx)\\.com)\\/(?:i\\/web|[A-Za-z0-9_]+)\\/status\\/\\d+|(?:(?:www\\.|m\\.)?youtube\\.com\\/(?:watch\\?[^\\s]*v=[A-Za-z0-9_-]{11}|(?:shorts|live)\\/[A-Za-z0-9_-]{11})|youtu\\.be\\/[A-Za-z0-9_-]{11})|(?:www\\.)?huggingface\\.co\\/(?:(?:datasets|spaces)\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|papers\\/\\d{4}\\.\\d{4,5}|[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|news\\.ycombinator\\.com\\/item\\?[^\\s]*id=\\d+|${WIKI_LANG_PATTERN}(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/[^\\s#?]+|(?:www\\.)?bsky\\.app\\/profile\\/[^\\s\\/]+\\/post\\/[A-Za-z0-9]+)|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)`
 
 /** Hugging Face 顶级非模型路径黑名单 */
 const HF_RESERVED_OWNERS = new Set([
@@ -44,7 +35,14 @@ const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/
 const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]{1,100}$/
 const HF_SEG_RE = /^[A-Za-z0-9_.-]{1,100}$/
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/
-const WIKI_HOST_RE = /^([a-z]{2,3}(?:-[a-z]{2,6})?)(?:\.m)?\.wikipedia\.org$/
+const WIKI_HOST_RE = new RegExp(`^(${WIKI_LANG_PATTERN})(?:\\.m)?\\.wikipedia\\.org$`)
+
+const WIKI_URL_CHAR = `[^\\s<>()[\\]{}"，。；：！？、（）【】《》「」『』]`
+const ASCII_URL_CHAR = `[^\\s<>()[\\]{}"'\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]`
+const URL_EXTRACT_RE = new RegExp(
+  `https?:\\/\\/(?:${WIKI_LANG_PATTERN}(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/(?:${WIKI_URL_CHAR}+|\\(${WIKI_URL_CHAR}*\\))+|${ASCII_URL_CHAR}+(?:\\(${ASCII_URL_CHAR}*\\)${ASCII_URL_CHAR}*)*)`,
+  'gi',
+)
 
 function stripTrailingPunctuation(raw: string): string {
   let out = raw.trim()
@@ -75,14 +73,25 @@ function safeDecodeSegment(seg: string): string {
   }
 }
 
+/** 检测单次或双重百分号编码（如 `%2F..%2F`、`%252e%252e`、`%5c..%5c`）构成的路径穿越段 */
+function hasPathTraversal(rawPathPart: string): boolean {
+  for (const seg of rawPathPart.split(/[\\/]/)) {
+    const dec1 = safeDecodeSegment(seg)
+    const dec2 = safeDecodeSegment(dec1)
+    for (const candidate of [seg, dec1, dec2]) {
+      if (candidate.split(/[\\/]/).some((part) => part === '.' || part === '..')) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 function parseUrlTarget(rawToken: string): ExtractedTarget | null {
   const cleaned = stripTrailingPunctuation(rawToken)
-  // 在 WHATWG new URL 折叠 `..` / `%2e%2e` 之前先拦截路径穿越段
+  // 在 WHATWG new URL 折叠 `..` / `%2e%2e` / `%2f..%2f` 之前先拦截一切单/双重编码路径穿越段
   const rawPathPart = cleaned.replace(/^https?:\/\/[^/?#]*/i, '').split(/[?#]/)[0] ?? ''
-  if (rawPathPart.split('/').some((seg) => {
-    const dec = safeDecodeSegment(seg)
-    return dec === '.' || dec === '..'
-  })) {
+  if (hasPathTraversal(rawPathPart)) {
     return null
   }
   let parsed: URL
@@ -109,7 +118,7 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
     const ownerLower = owner.toLowerCase()
     const repoLower = repo.toLowerCase()
 
-    if ((segs[2] === 'issues' || segs[2] === 'pull') && segs[3] && /^\d+$/.test(segs[3])) {
+    if ((segs[2] === 'issues' || segs[2] === 'pull') && segs[3] && /^[1-9]\d{0,9}$/.test(segs[3])) {
       const num = Number(segs[3])
       const kind = segs[2] === 'pull' ? 'pull' : 'issue'
       return {
@@ -123,8 +132,15 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
       }
     }
     if (segs[2] === 'releases' && segs[3] === 'tag' && segs[4]) {
-      const tagSegs = segs.slice(4).map(safeDecodeSegment).filter(Boolean)
-      if (tagSegs.length === 0 || tagSegs.some((s) => s === '.' || s === '..')) return null
+      const tagSegs: string[] = []
+      for (const rawSeg of segs.slice(4)) {
+        const dec = safeDecodeSegment(rawSeg)
+        if (dec.includes('\\')) return null
+        const parts = dec.split('/')
+        if (parts.some((p) => !p || p === '.' || p === '..')) return null
+        tagSegs.push(...parts)
+      }
+      if (tagSegs.length === 0) return null
       const tag = tagSegs.join('/')
       const encodedTag = tagSegs.map((s) => encodeURIComponent(s)).join('/')
       return {
@@ -137,7 +153,7 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
         dedupeKey: `github:${ownerLower}/${repoLower}@${tag}`,
       }
     }
-    if (segs.length === 2 || segs[2] === 'tree' || segs[2] === 'blob' || segs[2] === 'releases' || segs[2] === 'wiki') {
+    if (segs.length === 2 || segs[2] === 'tree' || segs[2] === 'blob' || (segs[2] === 'releases' && segs.length === 3) || segs[2] === 'wiki') {
       return {
         site: 'github',
         kind: 'repo',
@@ -260,14 +276,17 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
       const owner = segs[1]!
       const repo = segs[2]!
       if (!HF_SEG_RE.test(owner) || !HF_SEG_RE.test(repo)) return null
-      return {
-        site: 'huggingface',
-        kind,
-        owner,
-        repo,
-        rawUrl: `https://huggingface.co/${segs[0]}/${owner}/${repo}`,
-        dedupeKey: `hf:${kind}:${owner.toLowerCase()}/${repo.toLowerCase()}`,
+      if (segs.length === 3 || segs[3] === 'tree' || segs[3] === 'blob') {
+        return {
+          site: 'huggingface',
+          kind,
+          owner,
+          repo,
+          rawUrl: `https://huggingface.co/${segs[0]}/${owner}/${repo}`,
+          dedupeKey: `hf:${kind}:${owner.toLowerCase()}/${repo.toLowerCase()}`,
+        }
       }
+      return null
     }
     if (segs.length >= 2) {
       const owner = segs[0]!
@@ -308,18 +327,23 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
   const wikiHostMatch = WIKI_HOST_RE.exec(host)
   if (wikiHostMatch && path.startsWith('/wiki/')) {
     const lang = wikiHostMatch[1]!
-    const rawTitle = path.slice('/wiki/'.length)
-    if (!rawTitle || rawTitle.includes('/')) return null
+    if (lang === 'www') return null
+    const rawTitle = path.slice('/wiki/'.length).replace(/\/+$/, '')
+    if (!rawTitle) return null
     const decodedTitle = safeDecodeSegment(rawTitle).trim()
-    if (!decodedTitle) return null
+    if (!decodedTitle || decodedTitle.split('/').some((seg) => seg === '.' || seg === '..')) return null
     const lowerTitle = decodedTitle.toLowerCase()
     if (WIKI_SKIP_PREFIXES.some((prefix) => lowerTitle.startsWith(prefix))) return null
+    const encodedPath = decodedTitle
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/')
     return {
       site: 'wikipedia',
       kind: 'article',
       lang,
       title: decodedTitle,
-      rawUrl: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(decodedTitle)}`,
+      rawUrl: `https://${lang}.wikipedia.org/wiki/${encodedPath}`,
       dedupeKey: `wikipedia:${lang}:${lowerTitle.replace(/_/g, ' ')}`,
     }
   }
@@ -368,11 +392,10 @@ export function extractTargets(text: string, config: Config, options: ExtractOpt
   const found: PositionedMatch[] = []
   const urlSpans: Array<[number, number]> = []
 
-  // Wikipedia 路径允许中文/Unicode 词条名与括号；其余 ASCII 平台 URL 遇中文或全角标点即终止，兼容无空格粘贴
-  const urlRe =
-    /https?:\/\/(?:[a-z]{2,3}(?:-[a-z]{2,6})?(?:\.m)?\.wikipedia\.org\/wiki\/[^\s<>()[\]{}"'，。；：！？、（）【】《》「」『』]+(?:\([^\s<>()[\]{}"'，。；：！？、（）【】《》「」『』]*\))?|[^\s<>()[\]{}"'\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+(?:\([^\s<>()[\]{}"'\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]*\))?)/gi
+  // Wikipedia 路径允许中文/Unicode 词条名、撇号、斜杠与多组平衡括号；其余 ASCII 平台 URL 遇中文或全角标点即终止，兼容无空格粘贴
+  URL_EXTRACT_RE.lastIndex = 0
   let m: RegExpExecArray | null
-  while ((m = urlRe.exec(text)) !== null) {
+  while ((m = URL_EXTRACT_RE.exec(text)) !== null) {
     urlSpans.push([m.index, m.index + m[0].length])
     const target = parseUrlTarget(m[0])
     if (target && (options.ignoreEnabledSites || enabled.has(target.site))) {

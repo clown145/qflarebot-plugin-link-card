@@ -8,7 +8,7 @@ import { createRoutes } from './routes.js'
 import { createLinkCardService, type LinkCardService, type ToolParseOutput } from './service.js'
 import { initStore, isCooldownActive, purgeExpiredRecords, setCooldown } from './store.js'
 import { runSummaryFlow } from './summarize.js'
-import { isValidCardId, UnsafeUrlError } from './url-safety.js'
+import { cardIdFromKey, isValidCardId, UnsafeUrlError } from './url-safety.js'
 
 export type { Config, CardLayout, SiteKind } from './config.js'
 export type { LinkCardService, ToolParseOutput } from './service.js'
@@ -21,13 +21,7 @@ const EVENT_BUDGET_MS = 24_000
 const UNSUPPORTED_HINT =
   '未识别到受支持的链接。当前支持 GitHub、arXiv、X / Twitter、YouTube、Hugging Face、Hacker News、Wikipedia 与 Bluesky。'
 
-/** 防止单条消息被重复触发自动解析 */
-const handledAutoSessions = new WeakSet<Session>()
-
 async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): Promise<void> {
-  if (handledAutoSessions.has(session)) return
-  handledAutoSessions.add(session)
-
   const config = resolveConfig(ctx.config)
   if (!config.auto_parse_enabled) return
   if (session.addressedToOthers) return
@@ -47,15 +41,16 @@ async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): P
   for (const target of targets) {
     if (budget.remaining <= 0 || deadline - Date.now() < 1500) break
 
-    const rawDedupeKey = `card_sent:${session.scene}:${session.targetId}:${target.dedupeKey}`
-    if (dedupeMs > 0 && (await isCooldownActive(ctx.db, rawDedupeKey, now))) {
+    const prelimId = await cardIdFromKey(target.dedupeKey)
+    const prelimDedupeKey = `card_sent:${session.scene}:${session.targetId}:${prelimId}`
+    if (dedupeMs > 0 && (await isCooldownActive(ctx.db, prelimDedupeKey, now))) {
       continue
     }
 
     try {
       const { card } = await service.resolveTarget(target, { now, deadline })
       const canonicalDedupeKey = `card_sent:${session.scene}:${session.targetId}:${card.id}`
-      if (dedupeMs > 0 && (await isCooldownActive(ctx.db, canonicalDedupeKey, now))) {
+      if (dedupeMs > 0 && card.id !== prelimId && (await isCooldownActive(ctx.db, canonicalDedupeKey, now))) {
         continue
       }
 
@@ -71,6 +66,9 @@ async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): P
 
       if (delivered && dedupeMs > 0) {
         await setCooldown(ctx.db, canonicalDedupeKey, dedupeMs, now).catch(() => {})
+        if (prelimId !== card.id) {
+          await setCooldown(ctx.db, prelimDedupeKey, dedupeMs, now).catch(() => {})
+        }
       }
     } catch (err) {
       // 自动监听阶段遇风控/404/超时保持静默，避免在群聊刷错误消息
@@ -130,7 +128,15 @@ async function handleManualSum(session: Session, ctx: PluginContext<Config>, arg
   const config = resolveConfig(ctx.config)
   const rawInput = argText.trim() || session.quote?.content?.trim() || ''
   if (!rawInput) {
-    await replySmart(session, ctx, '用法：`/link sum <链接或卡片短ID>`（也可引用包含链接的消息发送 `/link sum`）')
+    await replySmart(session, ctx, '用法：/link sum <链接或卡片短ID>（也可引用包含链接的消息发送 /link sum）')
+    return
+  }
+  if (!config.ai_summary_enabled) {
+    await replySmart(session, ctx, '当前未开启 AI 总结功能，可在插件配置中启用。')
+    return
+  }
+  if (!getOptionalLLM(ctx)) {
+    await replySmart(session, ctx, '未检测到可用的 llm 插件，无法生成 AI 总结。请先安装并启用 LLM 接口插件。')
     return
   }
 

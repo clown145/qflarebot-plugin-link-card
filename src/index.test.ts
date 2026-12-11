@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { extractManifest, normalizePlugin, validateManifest, type Keyboard, type OutgoingMessage, type ScopedDB } from '@qqbot/sdk'
 import { createMockContext, createMockSession, runButton, runCommand } from '@qqbot/sdk/testing'
+import { createReplyBudget, isMarkdownOrKeyboardRejected, replySmart } from './card.js'
 import { DEFAULT_CONFIG, type Config } from './config.js'
 import plugin, { SUMMARY_BUTTON_ID } from './index.js'
 import type { LLMChatRequest, LLMService } from './llm-contract.js'
@@ -171,7 +172,7 @@ function getMarkdown(msg: OutgoingMessage | undefined): string {
   return msg.markdown?.content ?? ''
 }
 
-/** 模拟运行时把消息投递给全部命中的正则规则，验证双规则不会对同一条消息重复触发 */
+/** 模拟运行时把消息投递给全部命中的正则规则 */
 async function runAllMatchingRegex(
   content: string,
   ctx: ReturnType<typeof createMockContext<Config>>,
@@ -195,11 +196,11 @@ afterEach(() => {
 
 describe('qflarebot-plugin-link-card end-to-end', () => {
   it('passes SDK manifest validation cleanly', () => {
-    const manifest = extractManifest({ ...plugin, version: '0.1.0' })
+    const manifest = extractManifest({ ...plugin, version: '0.2.1' })
     expect(validateManifest(manifest)).toEqual([])
   })
 
-  it('auto-parses GitHub link without calling LLM, sanitizes card URLs, then lazily summarizes via event_id with D1 cache', async () => {
+  it('auto-parses GitHub link, short-circuits pre-fetch cooldown on repeat, sanitizes URLs, and lazily summarizes with accurate conflict preservation', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input)
       if (url === 'https://api.github.com/repos/QFlareBot/QFlareBot') {
@@ -218,19 +219,36 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
           owner: { login: 'QFlareBot' },
         })
       }
+      if (url === 'https://api.github.com/repos/old/renamed') {
+        return Response.json({
+          full_name: 'new/renamed',
+          description: 'Renamed repo',
+          html_url: 'https://github.com/new/renamed',
+          stargazers_count: 10,
+          owner: { login: 'new' },
+        })
+      }
       if (url === 'https://raw.githubusercontent.com/QFlareBot/QFlareBot/main/README.md') {
         return new Response('# QFlareBot\n轻量无服务器 QQ 机器人框架，支持插件市场与在线自部署。', { status: 200 })
       }
       return new Response('not found', { status: 404 })
     })
 
-    const chatSpy = vi.fn<LLMService['chat']>(async (req: LLMChatRequest) => ({
-      text: '- **项目定位**：跑在 Cloudflare Workers 的无服务器 QQ 机器人框架\n- **参考**：https://evil.example.com/x 与 www.bad.org/y',
-      alias: req.model ?? 'mini',
-      provider: 'openai',
-      model: 'gpt-4o-mini',
-      latency_ms: 420,
-    }))
+    const chatSpy = vi.fn<LLMService['chat']>(async (req: LLMChatRequest) => {
+      // GitHub 仓库拉取 README 后同时包含摘要/简介与补充正文，且标签前缀规范统一
+      const userMsg = req.messages[1]?.content ?? ''
+      expect(userMsg).toContain('\n作者：QFlareBot\n')
+      expect(userMsg).toContain('\n标签/分类：cloudflare / qqbot\n')
+      expect(userMsg).toContain('摘要/简介：')
+      expect(userMsg).toContain('补充正文：')
+      return {
+        text: '- **项目定位**：跑在 Cloudflare Workers 的无服务器 QQ 机器人框架\n- **参考**：https://evil.example.com/x 与 www.bad.org/y',
+        alias: req.model ?? 'mini',
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+        latency_ms: 420,
+      }
+    })
     const mockLlm: LLMService = { chat: chatSpy }
 
     const ctx = createMockContext(plugin, {
@@ -240,7 +258,7 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     })
     await initStore(ctx.db)
 
-    // 1) 群友发链接：不调 LLM、不拉 README，且卡片摘要中的外链 URL 已被清洗
+    // 1) 群友发链接：不调 LLM、不拉 README，且卡片摘要中的外链 URL 已被清洗、无嵌套加粗
     const s1 = await runAllMatchingRegex('大家看这个项目 https://github.com/QFlareBot/QFlareBot', ctx, { targetId: 'group-1' })
     expect(s1).not.toBeNull()
     expect(s1!.replies).toHaveLength(2)
@@ -248,10 +266,9 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     const cardMsg = s1!.replies[1]
     const cardMd = getMarkdown(cardMsg)
     expect(cardMd).toContain('### QFlareBot/QFlareBot')
-    expect(cardMd).toContain('- **数据**：')
+    expect(cardMd).toContain('- **数据**：Star 2.3k ｜ Fork 188 ｜ 语言 `TypeScript` ｜ Issues 5 ｜ 协议 `GPL-3.0`')
     expect(cardMd).toContain('- **标签**：`cloudflare` `qqbot`')
-    expect(cardMd).not.toContain('【GitHub】')
-    expect(cardMd).not.toContain('未点击不消耗')
+    expect(cardMd).not.toContain('- **数据**：**Star**')
     expect(cardMd).not.toContain('https://docs.example.com')
     const sumBtn = findButton(cardMsg, SUMMARY_BUTTON_ID)
     expect(sumBtn).toBeDefined()
@@ -268,9 +285,22 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     })
     expect(sCmdSpace!.replies).toHaveLength(0)
 
-    // 3) 同群冷却期内重复发同一链接不重复发卡
+    // 3) 同群冷却期内重复发同一链接：发卡前短路，既不发卡也不触发任何 resolveTarget / D1 卡片读取
+    const firstSpy = vi.spyOn(ctx.db, 'first')
     const sDup = await runAllMatchingRegex('再来一遍 https://github.com/QFlareBot/QFlareBot', ctx, { targetId: 'group-1' })
     expect(sDup!.replies).toHaveLength(0)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    // 仅查了 1 次 {cooldowns}，完全未查 {cards}
+    expect(firstSpy.mock.calls.every(([sql]) => String(sql).includes('{cooldowns}'))).toBe(true)
+    firstSpy.mockRestore()
+
+    // 3b) 改名仓库（prelimId !== card.id）同时写入双冷却键，重复粘贴旧名同样在 fetch 前短路
+    const sRenamed1 = await runAllMatchingRegex('看改名仓库 https://github.com/old/renamed', ctx, { targetId: 'group-1' })
+    expect(sRenamed1!.replies).toHaveLength(2)
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    const sRenamed2 = await runAllMatchingRegex('再次粘贴 https://github.com/old/renamed', ctx, { targetId: 'group-1' })
+    expect(sRenamed2!.replies).toHaveLength(0)
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
 
     // 4) 点击「AI 总结」回调按钮：event_id 被动回复 + 按需拉 README + 外链清洗
     const b1 = await runButton(plugin, SUMMARY_BUTTON_ID, cardId, {
@@ -283,14 +313,16 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(chatSpy).toHaveBeenCalledTimes(1)
     const sumMd = getMarkdown(b1.session.replies[0])
     expect(sumMd).toContain('AI 总结 · QFlareBot/QFlareBot')
+    expect(sumMd).toContain('*GitHub · QFlareBot/QFlareBot*')
     expect(sumMd).not.toContain('https://evil.example.com')
     expect(sumMd).not.toContain('www.bad.org')
 
-    // 5) 并发覆盖 saveCardData 不会抹掉未过期卡片上已生成的 summary
+    // 5) 并发覆盖 saveCardData 不仅保留 D1 中的 summary，且返回值自身即包含保留后的 summary / summaryMeta / expiresAt
     const loadedBefore = await loadCard(ctx.db, cardId)
-    await saveCardData(ctx.db, cardId, loadedBefore!.data, 3_600_000)
-    const loadedAfter = await loadCard(ctx.db, cardId)
-    expect(loadedAfter!.summary).toBe(loadedBefore!.summary)
+    const returnedAfterSave = await saveCardData(ctx.db, cardId, loadedBefore!.data, 600_000)
+    expect(returnedAfterSave.summary).toBe(loadedBefore!.summary)
+    expect(returnedAfterSave.summaryMeta).toEqual(loadedBefore!.summaryMeta)
+    expect(returnedAfterSave.expiresAt).toBe(loadedBefore!.expiresAt)
 
     // 6) 同群 30 秒内再次连点返回 code=3；跨群点击零费用直出缓存
     const b2 = await runButton(plugin, SUMMARY_BUTTON_ID, cardId, {
@@ -310,7 +342,73 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(getMarkdown(b3.session.replies[0])).toContain('*模型：mini*')
   })
 
-  it('respects 5 passive reply limit for 3 links in image_and_card mode and avoids orphan covers', async () => {
+  it('avoids double-sending abstract + summaryContext to LLM and parseForTool, and short-circuits /link sum without LLM or when disabled', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        `<feed><entry><title>Single Send Paper</title><summary>Unique abstract payload text.</summary><published>2026-06-01T00:00:00Z</published><author><name>Alice</name></author><arxiv:primary_category term="cs.AI"/></entry></feed>`,
+        { status: 200 },
+      ),
+    )
+
+    // 0) 裸 `/link sum` 与过期短 ID 的纯文本提示中不含原始 Markdown 反引号
+    const noLlmCtx = createMockContext(plugin, { db: createMemoryD1(), config: DEFAULT_CONFIG })
+    await initStore(noLlmCtx.db)
+    const sUsage = await runCommand(plugin, 'link sum', '', { ctx: noLlmCtx })
+    expect(sUsage.replies[0]).toBe('用法：/link sum <链接或卡片短ID>（也可引用包含链接的消息发送 /link sum）')
+
+    // 1) 无 llm 服务时执行 /link sum <url>：绝不抓取外部链接、绝不写 D1
+    const dbRunSpy = vi.spyOn(noLlmCtx.db, 'run')
+    const sNoLlm = await runCommand(plugin, 'link sum', 'https://arxiv.org/abs/2606.11111', { ctx: noLlmCtx })
+    expect(sNoLlm.replies[0]).toContain('未检测到可用的 llm 插件')
+    expect(fetchSpy).toHaveBeenCalledTimes(0)
+    expect(dbRunSpy).toHaveBeenCalledTimes(0)
+
+    // 2) ai_summary_enabled=false 时执行 /link sum <url>：同样零外网请求、零 D1 写入
+    const disabledCtx = createMockContext(plugin, {
+      db: createMemoryD1(),
+      services: { llm: { chat: vi.fn() } },
+      config: { ...DEFAULT_CONFIG, ai_summary_enabled: false },
+    })
+    await initStore(disabledCtx.db)
+    const sDisabled = await runCommand(plugin, 'link sum', 'https://arxiv.org/abs/2606.11111', { ctx: disabledCtx })
+    expect(sDisabled.replies[0]).toContain('未开启 AI 总结')
+    expect(fetchSpy).toHaveBeenCalledTimes(0)
+
+    // 3) 正常总结 arXiv：LLM 用户消息中仅出现 1 次摘要，无重复 abstract + summaryContext；parseForTool 仅返回 excerpt
+    const chatSpy = vi.fn<LLMService['chat']>(async (req) => {
+      const content = req.messages[1]?.content ?? ''
+      const occurrences = content.split('Unique abstract payload text.').length - 1
+      expect(occurrences).toBe(1)
+      expect(content).toContain('正文/摘要：')
+      expect(content).not.toContain('摘要/简介：')
+      return { text: '- 论文要点总结', alias: 'fast', provider: 'openai', model: 'gpt-4o-mini', latency_ms: 50 }
+    })
+    const okCtx = createMockContext(plugin, {
+      db: createMemoryD1(),
+      services: { llm: { chat: chatSpy } },
+      config: { ...DEFAULT_CONFIG, summary_cooldown_seconds: 0 },
+    })
+    await initStore(okCtx.db)
+
+    const sExpired = await runCommand(plugin, 'link sum', 'deadbeef0000', { ctx: okCtx })
+    expect(sExpired.replies[0]).toBe('该链接卡片缓存已过期，请重新发送链接或使用 /link <链接>。')
+
+    const toolRes = await createLinkCardService(okCtx).parseForTool('https://arxiv.org/abs/2606.11111')
+    expect(toolRes.ok).toBe(true)
+    expect(toolRes.excerpt).toContain('Unique abstract payload text.')
+    expect('abstract' in toolRes).toBe(false)
+
+    const sumRes = await runCommand(plugin, 'link sum', toolRes.id!, { ctx: okCtx })
+    expect(chatSpy).toHaveBeenCalledTimes(1)
+    expect(getMarkdown(sumRes.replies[0])).toContain('*arXiv · 2606.11111*')
+  })
+
+  it('respects 5 passive reply limit for 3 links, narrows markdown rejection, and honors budget.markdownButtonsDenied in replySmart', async () => {
+    // 403 内容审核不得误判为无 Markdown 权限；50056 与显式 markdown/keyboard 报错才会触发降级
+    expect(isMarkdownOrKeyboardRejected({ ok: false, status: 403, error: 'content security blocked', raw: {} })).toBe(false)
+    expect(isMarkdownOrKeyboardRejected({ ok: false, status: 400, code: 50056, error: '不允许发送原生 markdown', raw: {} })).toBe(true)
+    expect(isMarkdownOrKeyboardRejected({ ok: false, status: 400, error: 'invalid keyboard payload', raw: {} })).toBe(true)
+
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const m = /repos\/org\/(r\d)/.exec(String(input))
       const repo = m?.[1] ?? 'r1'
@@ -339,7 +437,20 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(getMarkdown(s.replies[3])).toContain('org/r2')
     expect(getMarkdown(s.replies[4])).toContain('org/r3')
 
-    // 回归 P2-1：剩 2 条预算且尚未确认带按钮权限时，面对 50056 不发孤儿封面，留足 2 条给“尝试 + 降级纯文本”
+    // replySmart 在 budget.markdownButtonsDenied=true 时直接发送纯文本，不再次尝试 Markdown
+    const deniedBudget = createReplyBudget(5)
+    deniedBudget.markdownButtonsDenied = true
+    const smartSession = createMockSession({ content: '/link help' })
+    const okSmart = await replySmart(
+      smartSession,
+      ctx,
+      { markdown: { content: '### Hello' }, text: 'Plain Hello' },
+      deniedBudget,
+    )
+    expect(okSmart).toBe(true)
+    expect(smartSession.replies).toEqual(['Plain Hello'])
+
+    // 剩 2 条预算且尚未确认权限时，面对 50056 不发孤儿封面，留足 2 条给“尝试 + 降级纯文本”
     const ctxWithLlm = createMockContext<Config>(plugin, {
       db: createMemoryD1(),
       services: { llm: { chat: vi.fn() } },
@@ -358,7 +469,7 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
         return origLimitedReply(msg)
       },
     })
-    const { deliverCard, createReplyBudget } = await import('./card.js')
+    const { deliverCard } = await import('./card.js')
     const parsedOne = await createLinkCardService(ctxWithLlm).parseForTool('https://github.com/org/r1')
     const storedOne = await loadCard(ctxWithLlm.db, parsedOne.id!)
     const ok = await deliverCard({
@@ -416,6 +527,7 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2)
     expect(chatSpy).toHaveBeenCalledTimes(1)
     expect(getMarkdown(b.session.replies[0])).toContain('Qwen2.5 开源模型总结')
+    expect(getMarkdown(b.session.replies[0])).toContain('*Hugging Face · Qwen/Qwen2.5-7B-Instruct*')
   })
 
   it('hides AI button without llm service, merges guild cover+text, and skips proxied Twitter cover without publicUrl', async () => {
@@ -583,8 +695,9 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(getMarkdown(sumSession.replies[0])).toContain('引用解析测试通过')
   })
 
-  it('hardens /img/:id cover proxy against non-proxy cards, SVG, chunked oversize streams, and foreign hosts', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+  it('hardens /img/:id cover proxy (no avif/apng, drops content-length when content-encoding set, 403 on UnsafeUrlError, rejects SVG & oversize)', async () => {
+    const seenProxyAccepts: string[] = []
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
       if (url === 'https://api.fxtwitter.com/u/status/999') {
         return Response.json({
@@ -602,9 +715,9 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
           code: 200,
           tweet: {
             id: '998',
-            text: '推文代理SVG',
+            text: '推文代理AVIF',
             author: { name: 'u', screen_name: 'u' },
-            media: { photos: [{ url: 'https://pbs.twimg.com/media/evil.svg' }] },
+            media: { photos: [{ url: 'https://pbs.twimg.com/media/photo.avif' }] },
           },
         })
       }
@@ -619,8 +732,34 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
           },
         })
       }
+      if (url === 'https://api.fxtwitter.com/u/status/996') {
+        return Response.json({
+          code: 200,
+          tweet: {
+            id: '996',
+            text: '推文代理重定向内网',
+            author: { name: 'u', screen_name: 'u' },
+            media: { photos: [{ url: 'https://pbs.twimg.com/media/redir-ssrf.png' }] },
+          },
+        })
+      }
+      if (url === 'https://api.fxtwitter.com/u/status/995') {
+        return Response.json({
+          code: 200,
+          tweet: {
+            id: '995',
+            text: '推文代理压缩图',
+            author: { name: 'u', screen_name: 'u' },
+            media: { photos: [{ url: 'https://pbs.twimg.com/media/gzipped.png' }] },
+          },
+        })
+      }
       if (url.includes('api.github.com/repos/a/b')) {
         return Response.json({ full_name: 'a/b', description: 'Non-proxy cover', owner: { login: 'a' } })
+      }
+      if (url.startsWith('https://pbs.twimg.com/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? ''
+        seenProxyAccepts.push(accept)
       }
       if (url === 'https://pbs.twimg.com/media/cover.png') {
         return new Response(new Uint8Array([137, 80, 78, 71]), {
@@ -628,14 +767,25 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
           headers: { 'content-type': 'image/png', 'content-length': '4' },
         })
       }
-      if (url === 'https://pbs.twimg.com/media/evil.svg') {
-        return new Response('<svg><script>alert(1)</script></svg>', {
+      if (url === 'https://pbs.twimg.com/media/gzipped.png') {
+        return new Response(new Uint8Array([137, 80, 78, 71]), {
           status: 200,
-          headers: { 'content-type': 'image/svg+xml' },
+          headers: { 'content-type': 'image/png', 'content-length': '2', 'content-encoding': 'gzip' },
+        })
+      }
+      if (url === 'https://pbs.twimg.com/media/photo.avif') {
+        return new Response(new Uint8Array([0, 0, 0, 1]), {
+          status: 200,
+          headers: { 'content-type': 'image/avif' },
+        })
+      }
+      if (url === 'https://pbs.twimg.com/media/redir-ssrf.png') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://169.254.169.254/latest/meta-data/' },
         })
       }
       if (url === 'https://pbs.twimg.com/media/huge.png') {
-        // 无 Content-Length 的 chunked 流式超大响应
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             controller.enqueue(new Uint8Array(600))
@@ -654,30 +804,46 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
       config: { ...DEFAULT_CONFIG, github_token: 'ghp_test' },
     })
     await initStore(ctx.db)
-
-    // 1) 正常推文配图走 /img/:id 返回 200
-    const sOk = await runCommand(plugin, 'link', 'https://x.com/u/status/999', { ctx })
-    const okId = (sOk.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
     const route = createRoutes(fetchSpy as unknown as typeof fetch, 1000)[0]!
 
+    // 1) 正常推文配图走 /img/:id 返回 200，且 Accept 不含 avif / apng
+    const sOk = await runCommand(plugin, 'link', 'https://x.com/u/status/999', { ctx })
+    const okId = (sOk.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
     const okRes = await route.handler({ ctx, request: new Request('https://bot.example.com'), params: { id: okId }, authenticated: false })
     expect(okRes.status).toBe(200)
+    expect(okRes.headers.get('content-length')).toBe('4')
     expect((await okRes.arrayBuffer()).byteLength).toBe(4)
+    expect(seenProxyAccepts[0]).toBe('image/jpeg,image/png,image/gif,image/webp;q=0.8,*/*;q=0.5')
 
-    // 2) 非代理卡片（GitHub）禁止通过 /img/:id 代理（404）
+    // 2) 带 content-encoding 时不得透传可能失配的 content-length
+    const sGzip = await runCommand(plugin, 'link', 'https://x.com/u/status/995', { ctx })
+    const gzipId = (sGzip.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
+    const gzipRes = await route.handler({ ctx, request: new Request('https://bot.example.com'), params: { id: gzipId }, authenticated: false })
+    expect(gzipRes.status).toBe(200)
+    expect(gzipRes.headers.get('content-length')).toBeNull()
+
+    // 3) 非代理卡片（GitHub）禁止通过 /img/:id 代理（404）
     const sGh = await runCommand(plugin, 'link', 'https://github.com/a/b', { ctx })
     expect(sGh.replies).toHaveLength(2)
     const ghId = (await createLinkCardService(ctx).parseForTool('https://github.com/a/b')).id!
     const ghRes = await route.handler({ ctx, request: new Request('https://bot.example.com'), params: { id: ghId }, authenticated: false })
     expect(ghRes.status).toBe(404)
 
-    // 3) 拒绝 image/svg+xml（415）
-    const sSvg = await runCommand(plugin, 'link', 'https://x.com/u/status/998', { ctx })
-    const svgId = (sSvg.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
-    const svgRes = await route.handler({ ctx, request: new Request('https://bot.example.com'), params: { id: svgId }, authenticated: false })
-    expect(svgRes.status).toBe(415)
+    // 4) 拒绝 image/avif（415）
+    const sAvif = await runCommand(plugin, 'link', 'https://x.com/u/status/998', { ctx })
+    const avifId = (sAvif.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
+    const avifRes = await route.handler({ ctx, request: new Request('https://bot.example.com'), params: { id: avifId }, authenticated: false })
+    expect(avifRes.status).toBe(415)
 
-    // 4) chunked 超大流在读取时被截断报错（上限 1000 字节）
+    // 5) 重定向至私网/HTTP 触发 UnsafeUrlError → 返回 403 并记录 warn 日志
+    const warnSpy = vi.spyOn(ctx.logger, 'warn')
+    const sSsrf = await runCommand(plugin, 'link', 'https://x.com/u/status/996', { ctx })
+    const ssrfId = (sSsrf.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
+    const ssrfRes = await route.handler({ ctx, request: new Request('https://bot.example.com'), params: { id: ssrfId }, authenticated: false })
+    expect(ssrfRes.status).toBe(403)
+    expect(warnSpy).toHaveBeenCalledWith('封面代理失败', expect.objectContaining({ id: ssrfId }))
+
+    // 6) chunked 超大流在读取时被截断报错（上限 1000 字节）
     const sHuge = await runCommand(plugin, 'link', 'https://x.com/u/status/997', { ctx })
     const hugeId = (sHuge.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
     const hugeRes = await route.handler({ ctx, request: new Request('https://bot.example.com'), params: { id: hugeId }, authenticated: false })

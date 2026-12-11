@@ -113,9 +113,26 @@ export interface ParsedLinkData {
   coverUrl?: string
   /** 是否需要通过 Worker `/p/link-card/img/:id` 代理拉图（如国内 QQ 服务器直连不到的海外图床） */
   coverNeedsProxy?: boolean
-  coverReferer?: string
   /** 若因上游异常降级为基础信息则为 true */
   degraded?: boolean
+}
+
+export interface CardMetaRow {
+  md: string
+  plain: string
+}
+
+export interface CardFormatHelpers {
+  escapeMarkdown(text: string): string
+  formatCodePill(raw: string): string
+  formatTagPills(category: string): { md: string; plain: string }
+}
+
+export interface SiteCardSpec {
+  subtitle: string
+  summarySubtitle: string
+  metaRows: CardMetaRow[]
+  quoteFirst?: boolean
 }
 
 export interface ParseRuntimeOptions {
@@ -127,8 +144,8 @@ export interface ParseRuntimeOptions {
 }
 
 /**
- * 独立站点解析模块契约：每个平台拆分为单一文件，内聚抓取、按需补全语料、图片代理域与 AI 总结提示词，
- * 后续扩展新平台只需新增一个文件并在 registry.ts 注册即可。
+ * 独立站点解析模块契约：每个平台拆分为单一文件，内聚抓取、卡片排版、按需补全语料、图片代理域与 AI 总结提示词，
+ * 后续扩展新平台只需新增一个文件并在 registry.ts / extract.ts / config.ts 注册即可。
  */
 export interface SiteParserModule<K extends SiteKind = SiteKind> {
   readonly site: K
@@ -138,6 +155,8 @@ export interface SiteParserModule<K extends SiteKind = SiteKind> {
   parse(target: Extract<ExtractedTarget, { site: K }>, options: ParseRuntimeOptions): Promise<ParsedLinkData>
   /** 点击「AI 总结」时按需补抓语料（如 GitHub / HuggingFace README）；未实现则零二次请求 */
   fetchExtraContext?(data: ParsedLinkData, options: ParseRuntimeOptions): Promise<string | undefined>
+  /** 渲染站点专属卡片副标题、总结副标题、元信息行与布局顺序 */
+  formatCard(data: ParsedLinkData, helpers: CardFormatHelpers): SiteCardSpec
   /** 针对该站点的 AI 总结提示词 */
   summaryPrompt(data: ParsedLinkData): string
 }

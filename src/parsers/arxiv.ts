@@ -1,8 +1,16 @@
 import { clipText, extractXmlTag, extractXmlTags, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
+  extractIsoDate,
+  formatAuthorList,
+  formatKeyValueRow,
+  mapHttpStatusToParseError,
+  PLUGIN_USER_AGENT,
+} from './shared.js'
+import {
   computeRemainingTimeout,
   ParseError,
+  type CardMetaRow,
   type ExtractedTarget,
   type MetricItem,
   type ParsedLinkData,
@@ -24,13 +32,20 @@ export async function parseArxiv(
     timeoutMs,
     maxBytes: 128 * 1024,
     allowHttp: false,
-    headers: { accept: 'application/atom+xml, application/xml, text/xml' },
+    headers: {
+      accept: 'application/atom+xml, application/xml, text/xml',
+      'user-agent': PLUGIN_USER_AGENT,
+    },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   })
 
   if (!res.ok) {
-    throw new ParseError('upstream', `arXiv 接口返回异常（HTTP ${res.status}）`)
+    throw mapHttpStatusToParseError(res.status, {
+      notFound: `未找到 arXiv 论文 ${target.arxivId}`,
+      rateLimit: 'arXiv 接口触发限流，请稍后再试',
+      upstream: `arXiv 接口返回异常（HTTP ${res.status}）`,
+    })
   }
 
   const entry = extractXmlTag(res.text, 'entry')
@@ -54,15 +69,12 @@ export async function parseArxiv(
     .map((block) => extractXmlTag(block, 'name'))
     .filter((v): v is string => Boolean(v))
 
-  const countLabel = hasMoreAuthors ? `${AUTHOR_CAP}+` : String(names.length)
-  const author =
-    names.length > 4 ? `${names.slice(0, 4).join(', ')} et al. (${countLabel})` : names.join(', ') || undefined
+  const author = formatAuthorList(names, 4, hasMoreAuthors)
 
   const primaryCatMatch = /<arxiv:primary_category\b[^>]*\bterm=["']([^"']+)["']/i.exec(entry)
   const primaryCategory = primaryCatMatch?.[1]?.trim()
 
-  const publishedRaw = extractXmlTag(entry, 'published')
-  const publishedAt = publishedRaw ? publishedRaw.slice(0, 10) : undefined
+  const publishedAt = extractIsoDate(extractXmlTag(entry, 'published'))
 
   const commentRaw = extractXmlTag(entry, 'arxiv:comment')
   const comment = commentRaw ? normalizeSingleLine(commentRaw, 100) : undefined
@@ -70,7 +82,6 @@ export async function parseArxiv(
   const metrics: MetricItem[] = []
   if (primaryCategory) metrics.push({ label: '领域', value: primaryCategory })
   if (publishedAt) metrics.push({ label: '发表', value: publishedAt })
-  if (names.length > 0) metrics.push({ label: '作者', value: `${countLabel} 位` })
 
   const summaryParts: string[] = []
   if (comment) summaryParts.push(`备注：${comment}`)
@@ -96,6 +107,31 @@ export const arxivParser: SiteParserModule<'arxiv'> = {
   site: 'arxiv',
   displayName: 'arXiv',
   parse: parseArxiv,
+  formatCard(data, helpers) {
+    const cleanId = data.badge.replace(/^arXiv:/i, '')
+    const subtitle = `arXiv · ${cleanId}`
+    const metaRows: CardMetaRow[] = []
+
+    if (data.author) {
+      const row = formatKeyValueRow([{ label: '作者', value: data.author }], helpers)
+      if (row) metaRows.push(row)
+    }
+    const displayMetrics = data.metrics.filter((m) => m.label !== '作者')
+    const metricRow = formatKeyValueRow(displayMetrics, helpers)
+    if (metricRow) metaRows.push(metricRow)
+
+    if (data.category) {
+      const row = formatKeyValueRow([{ label: '备注', value: data.category }], helpers)
+      if (row) metaRows.push(row)
+    }
+
+    return {
+      subtitle,
+      summarySubtitle: subtitle,
+      metaRows,
+      quoteFirst: false,
+    }
+  },
   summaryPrompt() {
     return '你正在总结一篇学术论文（arXiv）。请用中文分点输出：1) 研究问题与背景；2) 核心方法；3) 主要结论或亮点。保留关键专业术语，清晰准确。'
   },

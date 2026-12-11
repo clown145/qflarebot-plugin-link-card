@@ -108,6 +108,9 @@ export async function saveCardData(
     now,
     expiresAt,
   )
+  // 回读合并后的真实行，确保冲突更新保留的 summary / summaryMeta / summarizingUntil / expiresAt 准确返回给调用方
+  const saved = await loadCard(db, id, now)
+  if (saved) return saved
   return {
     id,
     site: data.site,

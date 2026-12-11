@@ -1,8 +1,17 @@
 import { normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
+  formatDataMetricsRow,
+  formatKeyValueRow,
+  mapHttpStatusToParseError,
+  pickAllowedHttpsImage,
+  PLUGIN_USER_AGENT,
+  tryParseJsonObject,
+} from './shared.js'
+import {
   computeRemainingTimeout,
   ParseError,
+  type CardMetaRow,
   type ExtractedTarget,
   type MetricItem,
   type ParsedLinkData,
@@ -10,38 +19,12 @@ import {
   type SiteParserModule,
 } from './types.js'
 
-const USER_AGENT = 'qflarebot-plugin-link-card/0.2'
+const PROXY_IMAGE_HOST_SUFFIXES = ['.ytimg.com'] as const
 
-interface YoutubeOEmbedResponse {
+type YoutubeOEmbedResponse = {
   title?: string
   author_name?: string
   thumbnail_url?: string
-}
-
-function tryParseJson<T>(text: string, truncated: boolean): T | null {
-  if (truncated || !text) return null
-  try {
-    const parsed: unknown = JSON.parse(text)
-    return typeof parsed === 'object' && parsed !== null ? (parsed as T) : null
-  } catch {
-    return null
-  }
-}
-
-function resolveYoutubeThumbnail(raw: string | undefined, videoId: string): string {
-  const trimmed = raw?.trim()
-  if (trimmed) {
-    try {
-      const parsed = new URL(trimmed)
-      const host = parsed.hostname.replace(/\.+$/, '').toLowerCase()
-      if (parsed.protocol === 'https:' && host.endsWith('.ytimg.com')) {
-        return parsed.href
-      }
-    } catch {
-      // 忽略非法缩略图地址并回退至标准封面
-    }
-  }
-  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
 }
 
 export async function parseYoutube(
@@ -60,26 +43,22 @@ export async function parseYoutube(
     allowHttp: false,
     headers: {
       accept: 'application/json',
-      'user-agent': USER_AGENT,
+      'user-agent': PLUGIN_USER_AGENT,
     },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   })
 
-  if (res.status === 404 || res.status === 400) {
-    throw new ParseError('not_found', '该 YouTube 视频不存在或链接无效')
-  }
-  if (res.status === 401 || res.status === 403) {
-    throw new ParseError('blocked', '该 YouTube 视频不允许嵌入或为私密视频')
-  }
-  if (res.status === 429) {
-    throw new ParseError('rate_limit', 'YouTube 接口请求频率受限，请稍后再试')
-  }
   if (!res.ok) {
-    throw new ParseError('upstream', `YouTube 接口返回异常（HTTP ${res.status}）`)
+    throw mapHttpStatusToParseError(res.status === 400 ? 404 : res.status, {
+      notFound: '该 YouTube 视频不存在或链接无效',
+      blocked: '该 YouTube 视频不允许嵌入或为私密视频',
+      rateLimit: 'YouTube 接口请求频率受限，请稍后再试',
+      upstream: `YouTube 接口返回异常（HTTP ${res.status}）`,
+    })
   }
 
-  const json = tryParseJson<YoutubeOEmbedResponse>(res.text, res.truncated)
+  const json = tryParseJsonObject<YoutubeOEmbedResponse>(res.text, res.truncated)
   if (!json) {
     throw new ParseError('upstream', 'YouTube 接口响应解析失败')
   }
@@ -99,7 +78,9 @@ export async function parseYoutube(
         ? [{ label: '类型', value: 'Live' }]
         : []
 
-  const coverUrl = resolveYoutubeThumbnail(json.thumbnail_url, target.videoId)
+  const coverUrl =
+    pickAllowedHttpsImage([json.thumbnail_url], PROXY_IMAGE_HOST_SUFFIXES) ??
+    `https://i.ytimg.com/vi/${target.videoId}/hqdefault.jpg`
   const canonicalUrl =
     target.kind === 'short' ? `https://www.youtube.com/shorts/${target.videoId}` : watchUrl
 
@@ -120,9 +101,30 @@ export async function parseYoutube(
 export const youtubeParser: SiteParserModule<'youtube'> = {
   site: 'youtube',
   displayName: 'YouTube',
-  proxyImageHostSuffixes: ['.ytimg.com'],
+  proxyImageHostSuffixes: PROXY_IMAGE_HOST_SUFFIXES,
   parse: parseYoutube,
+  formatCard(data, helpers) {
+    const typeMetric = data.metrics.find((m) => m.label === '类型')
+    const subtitle = typeMetric ? `YouTube ${typeMetric.value}` : 'YouTube'
+    const summarySubtitle = `YouTube · ${data.author || data.badge}`
+    const metaRows: CardMetaRow[] = []
+
+    if (data.author) {
+      const row = formatKeyValueRow([{ label: '频道', value: data.author }], helpers)
+      if (row) metaRows.push(row)
+    }
+    const otherMetrics = data.metrics.filter((m) => m.label !== '类型')
+    const dataRow = formatDataMetricsRow(otherMetrics, helpers)
+    if (dataRow) metaRows.push(dataRow)
+
+    return {
+      subtitle,
+      summarySubtitle,
+      metaRows,
+      quoteFirst: false,
+    }
+  },
   summaryPrompt() {
-    return '你正在总结一个 YouTube 视频。除非材料中附带了视频简介，否则当前仅提供了视频标题、频道名与类型等基础元信息，并未观看视频画面或字幕。请用自然清晰的中文翻译并解读该视频的主题、背景与可能看点，并如实说明未读取视频画面与字幕；严禁编造视频内具体情节、数据或结论，也不要输出任何网址链接或裸域名。'
+    return '你正在总结一个 YouTube 视频。除非材料中附带了视频简介，否则当前仅提供了视频标题、频道名与类型等基础元信息，并未观看视频画面或字幕。请用自然清晰的中文翻译并解读该视频的主题、背景与可能看点，并如实说明未读取视频画面与字幕，切勿揣测视频内未给出的具体情节、数据或结论。'
   },
 }

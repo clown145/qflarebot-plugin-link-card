@@ -1,8 +1,18 @@
 import { clipText, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
+  extractIsoDate,
+  formatKeyValueRow,
+  mapHttpStatusToParseError,
+  pickAllowedHttpsImage,
+  PLUGIN_USER_AGENT,
+  tryParseJsonObject,
+  WIKI_LANG_PATTERN,
+} from './shared.js'
+import {
   computeRemainingTimeout,
   ParseError,
+  type CardMetaRow,
   type ExtractedTarget,
   type MetricItem,
   type ParsedLinkData,
@@ -10,10 +20,10 @@ import {
   type SiteParserModule,
 } from './types.js'
 
-const WIKI_LANG_RE = /^[a-z]{2,3}(?:-[a-z]{2,6})?$/i
+const WIKI_LANG_RE = new RegExp(`^${WIKI_LANG_PATTERN}$`, 'i')
 const PROXY_IMAGE_HOST_SUFFIXES = ['.wikimedia.org'] as const
 
-interface WikipediaSummaryJson {
+type WikipediaSummaryJson = {
   type?: string
   title?: string
   description?: string
@@ -29,28 +39,12 @@ interface WikipediaSummaryJson {
   timestamp?: string
 }
 
-function extractWikimediaCoverUrl(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  if (!trimmed.startsWith('https://')) return undefined
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return undefined
-    const host = parsed.hostname.replace(/\.+$/, '').toLowerCase()
-    if (PROXY_IMAGE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
-      return parsed.href
-    }
-  } catch {
-    return undefined
-  }
-  return undefined
-}
-
 export async function parseWikipedia(
   target: Extract<ExtractedTarget, { site: 'wikipedia' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
-  if (!WIKI_LANG_RE.test(target.lang)) {
+  const lang = target.lang.trim().toLowerCase()
+  if (!WIKI_LANG_RE.test(lang) || lang === 'www') {
     throw new ParseError('unsupported', '不支持的维基百科语言代码')
   }
   const rawTargetTitle = target.title.trim()
@@ -63,7 +57,6 @@ export async function parseWikipedia(
     throw new ParseError('upstream', 'Wikipedia 解析时间预算已耗尽')
   }
 
-  const lang = target.lang.toLowerCase()
   const langUpper = lang.toUpperCase()
   const apiUrl = `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(rawTargetTitle)}`
 
@@ -73,33 +66,26 @@ export async function parseWikipedia(
     allowHttp: false,
     headers: {
       accept: 'application/json',
-      'user-agent': 'qflarebot-plugin-link-card/0.2',
+      'user-agent': PLUGIN_USER_AGENT,
     },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   })
 
-  if (res.status === 404) {
-    throw new ParseError('not_found', '该维基百科词条不存在')
-  }
-  if (res.status === 429) {
-    throw new ParseError('rate_limit', '维基百科接口限流，请稍后再试')
-  }
   if (!res.ok) {
-    throw new ParseError('upstream', `维基百科接口返回异常（HTTP ${res.status}）`)
-  }
-  if (res.truncated || !res.text) {
-    throw new ParseError('upstream', '维基百科返回数据异常')
+    throw mapHttpStatusToParseError(res.status, {
+      notFound: '该维基百科词条不存在',
+      rateLimit: '维基百科接口限流，请稍后再试',
+      upstream: `维基百科接口返回异常（HTTP ${res.status}）`,
+    })
   }
 
-  let d: WikipediaSummaryJson
-  try {
-    d = JSON.parse(res.text) as WikipediaSummaryJson
-  } catch {
+  const d = tryParseJsonObject<WikipediaSummaryJson>(res.text, res.truncated)
+  if (!d) {
     throw new ParseError('upstream', '维基百科返回数据解析失败')
   }
 
-  const resolvedTitle = typeof d?.title === 'string' ? d.title.trim() : ''
+  const resolvedTitle = typeof d.title === 'string' ? d.title.trim() : ''
   if (!resolvedTitle) {
     throw new ParseError('not_found', '该维基百科词条不存在')
   }
@@ -107,8 +93,7 @@ export async function parseWikipedia(
   const title = normalizeSingleLine(resolvedTitle, 140)
   const rawDescription = typeof d.description === 'string' ? d.description.trim() : ''
   const category = rawDescription ? normalizeSingleLine(rawDescription, 160) : undefined
-  const rawTimestamp = typeof d.timestamp === 'string' ? d.timestamp.trim() : ''
-  const publishedAt = rawTimestamp ? rawTimestamp.slice(0, 10) : undefined
+  const publishedAt = extractIsoDate(d.timestamp)
 
   const metrics: MetricItem[] = [{ label: '语言', value: langUpper }]
   if (d.type === 'disambiguation') {
@@ -119,7 +104,7 @@ export async function parseWikipedia(
   const abstract = rawExtract ? clipText(rawExtract, 1200) : undefined
   const summaryContext = rawExtract ? clipText(rawExtract, 6000) : undefined
 
-  const coverUrl = extractWikimediaCoverUrl(d.thumbnail?.source)
+  const coverUrl = pickAllowedHttpsImage([d.thumbnail?.source], PROXY_IMAGE_HOST_SUFFIXES)
   const desktopPage = typeof d.content_urls?.desktop?.page === 'string' ? d.content_urls.desktop.page.trim() : ''
   const canonicalUrl = desktopPage && /^https?:\/\//i.test(desktopPage) ? desktopPage : target.rawUrl
 
@@ -128,7 +113,7 @@ export async function parseWikipedia(
     siteLabel: 'Wikipedia',
     badge: langUpper,
     canonicalUrl,
-    canonicalKey: `wikipedia:${lang}:${resolvedTitle.toLowerCase()}`,
+    canonicalKey: `wikipedia:${lang}:${resolvedTitle.toLowerCase().replace(/_/g, ' ')}`,
     title,
     ...(publishedAt ? { publishedAt } : {}),
     ...(category ? { category } : {}),
@@ -144,6 +129,26 @@ export const wikipediaParser: SiteParserModule<'wikipedia'> = {
   displayName: 'Wikipedia',
   proxyImageHostSuffixes: PROXY_IMAGE_HOST_SUFFIXES,
   parse: parseWikipedia,
+  formatCard(data, helpers) {
+    const baseSubtitle = `Wikipedia · ${data.badge}`
+    const subtitle = data.publishedAt ? `${baseSubtitle} · 更新 ${data.publishedAt}` : baseSubtitle
+    const metaRows: CardMetaRow[] = []
+
+    if (data.category) {
+      const row = formatKeyValueRow([{ label: '简述', value: data.category }], helpers)
+      if (row) metaRows.push(row)
+    }
+    const nonLangMetrics = data.metrics.filter((m) => m.label !== '语言')
+    const metricRow = formatKeyValueRow(nonLangMetrics, helpers)
+    if (metricRow) metaRows.push(metricRow)
+
+    return {
+      subtitle,
+      summarySubtitle: baseSubtitle,
+      metaRows,
+      quoteFirst: false,
+    }
+  },
   summaryPrompt() {
     return '你正在总结一篇维基百科（Wikipedia）词条。请用清晰自然的中文分点输出（如原文为外语请准确翻译为中文并保留必要专有名词）：1) 词条定义与背景；2) 核心概念、历史脉络或主要特征；3) 关键结论与要点总结。'
   },

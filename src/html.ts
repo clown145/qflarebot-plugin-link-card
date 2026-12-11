@@ -9,11 +9,18 @@ const NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
   apos: "'",
   nbsp: ' ',
+  rsquo: '’',
+  lsquo: '‘',
+  ldquo: '“',
+  rdquo: '”',
   mdash: '—',
   ndash: '–',
   hellip: '…',
-  copy: '©',
+  rarr: '→',
+  larr: '←',
+  times: '×',
   middot: '·',
+  copy: '©',
 }
 
 /** 预编译 <meta> 常用属性正则，避免解析循环内反复动态编译 */
@@ -47,17 +54,137 @@ export function decodeHtmlEntities(input: string): string {
   })
 }
 
+const HTML_BLOCK_NEWLINE_TAGS = new Set([
+  'br',
+  'p',
+  'div',
+  'li',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'blockquote',
+  'tr',
+])
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+function isHtmlTagNameChar(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 45 /* '-' */ || code === 58 /* ':' */
+}
+
+function isHtmlTagBoundary(ch: string | undefined): boolean {
+  return ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n'
+}
+
+function findClosingRawTagEnd(html: string, from: number, tagName: 'script' | 'style'): number {
+  const len = tagName.length
+  const n = html.length
+  let pos = from
+  while (pos < n) {
+    const clt = html.indexOf('</', pos)
+    if (clt === -1) return -1
+    if (
+      clt + 2 + len <= n &&
+      html.slice(clt + 2, clt + 2 + len).toLowerCase() === tagName &&
+      (clt + 2 + len === n || isHtmlTagBoundary(html[clt + 2 + len]))
+    ) {
+      const gt = html.indexOf('>', clt + 2 + len)
+      return gt !== -1 ? gt + 1 : n
+    }
+    pos = clt + 2
+  }
+  return -1
+}
+
+/** 严格 O(N) 线性剥离真实 HTML 标签/注释/声明与 `<script>`/`<style>` 块，完整保留正文中的 `<` / `>` 比较符号。 */
 export function stripHtml(html: string): string {
   if (!html) return ''
-  const noBlocks = html
-    .replace(/<script\b[^>]*>[\s\S]*?(?:<\/script>|$)/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?(?:<\/style>|$)/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|li|h[1-6]|blockquote|tr)>/gi, '\n')
-  const plain = decodeHtmlEntities(noBlocks.replace(/<[^>]+>/g, ''))
+  const n = html.length
+  const parts: string[] = []
+  let cursor = 0
+  let searchPos = 0
+  let cachedGt = -1
+
+  while (searchPos < n) {
+    const lt = html.indexOf('<', searchPos)
+    if (lt === -1) break
+    if (cachedGt <= lt) {
+      cachedGt = html.indexOf('>', lt + 1)
+    }
+    if (cachedGt === -1) {
+      break
+    }
+
+    const nextCh = html[lt + 1]
+    if (nextCh === '!' || nextCh === '?') {
+      parts.push(html.slice(cursor, lt))
+      if (html.startsWith('<!--', lt)) {
+        const commentEnd = html.indexOf('-->', lt + 4)
+        if (commentEnd === -1) {
+          cursor = n
+          break
+        }
+        cursor = commentEnd + 3
+      } else {
+        cursor = cachedGt + 1
+      }
+      searchPos = cursor
+      continue
+    }
+
+    let p = lt + 1
+    const isClosing = p < n && html[p] === '/'
+    if (isClosing) p += 1
+    const nameStart = p
+    if (p < n && isAsciiAlpha(html.charCodeAt(p))) {
+      p += 1
+      while (p < n && p - nameStart < 24 && isHtmlTagNameChar(html.charCodeAt(p))) {
+        p += 1
+      }
+    }
+    const hasTagBoundary = p > nameStart && isHtmlTagBoundary(html[p])
+    if (!hasTagBoundary) {
+      // 非 HTML 标签（如 `p < 0.05 and accuracy > 0.95` 或 `length < 512 -> filtered`）：保留字面 `<`
+      searchPos = lt + 1
+      continue
+    }
+
+    const tagName = html.slice(nameStart, p).toLowerCase()
+    parts.push(html.slice(cursor, lt))
+
+    if (!isClosing && (tagName === 'script' || tagName === 'style')) {
+      parts.push(' ')
+      const closeEnd = findClosingRawTagEnd(html, cachedGt + 1, tagName)
+      if (closeEnd === -1) {
+        cursor = n
+        break
+      }
+      cursor = closeEnd
+      searchPos = cursor
+      continue
+    }
+
+    if (HTML_BLOCK_NEWLINE_TAGS.has(tagName)) {
+      parts.push('\n')
+    }
+    cursor = cachedGt + 1
+    searchPos = cursor
+  }
+
+  if (cursor < n) {
+    parts.push(html.slice(cursor))
+  }
+
+  const plain = decodeHtmlEntities(parts.join(''))
   return plain
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
     .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
@@ -141,13 +268,6 @@ export function normalizeSingleLine(text: string, maxChars = 160): string {
   return clipText(text.replace(/\s+/g, ' ').trim(), maxChars)
 }
 
-export function formatZhCount(n: number | undefined): string | undefined {
-  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return undefined
-  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1).replace(/\.0$/, '')}亿`
-  if (n >= 10_000) return `${(n / 10_000).toFixed(1).replace(/\.0$/, '')}万`
-  return String(Math.round(n))
-}
-
 export function formatCompactCount(n: number | undefined): string | undefined {
   if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return undefined
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
@@ -155,38 +275,42 @@ export function formatCompactCount(n: number | undefined): string | undefined {
   return String(Math.round(n))
 }
 
-export function formatDuration(seconds: number | undefined): string | undefined {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return undefined
-  const total = Math.floor(seconds)
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const s = total % 60
-  const pad = (v: number) => String(v).padStart(2, '0')
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
-}
-
 export function escapeMarkdown(text: string): string {
   return text
-    .replace(/([\\`*_~[\]()<>|])/g, '\\$1')
+    .replace(/([\\`*_~[\]<>|])/g, '\\$1')
     .replace(/^([ \t]*)(#{1,6})(?=\s|$)/gm, '$1\\$2')
 }
 
 /**
  * 严格 O(N) 线性状态机剥离 Markdown 图片 `![alt](target)` 与链接 `[label](target)`：
- * - 天然支持目标 URL 内的任意多层平衡括号（如 Wikipedia `Foo_(bar)`）；
- * - 遇到未闭合 `[text](...` 时绝不产生正则指数回溯（彻底杜绝 ReDoS）。
+ * - 单趟栈预计算不含空白/换行的平衡 `(` → `)` 匹配表，天然支持多层平衡括号（如 Wikipedia `Foo_(bar)`）；
+ * - 遇到大量未闭合 `[a](` 对抗输入时为 O(1) 查表判定，绝不退化为 O(N²)。
  */
 function stripMarkdownLinksAndImages(text: string): string {
   if (!text.includes('](')) return text
   const n = text.length
-  let out = ''
+  const parenMatch = new Map<number, number>()
+  const stack: number[] = []
+  for (let idx = 0; idx < n; idx += 1) {
+    const ch = text[idx]!
+    if (ch === '(') {
+      stack.push(idx)
+    } else if (ch === ')') {
+      const open = stack.pop()
+      if (open !== undefined) parenMatch.set(open, idx)
+    } else if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      stack.length = 0
+    }
+  }
+
+  const parts: string[] = []
+  let cursor = 0
   let i = 0
 
   while (i < n) {
     const isImage = text[i] === '!' && i + 1 < n && text[i + 1] === '['
     const bracketStart = isImage ? i + 1 : text[i] === '[' ? i : -1
     if (bracketStart === -1) {
-      out += text[i]!
       i += 1
       continue
     }
@@ -196,39 +320,24 @@ function stripMarkdownLinksAndImages(text: string): string {
     while (j < n && text[j] !== ']' && text[j] !== '\n' && text[j] !== '[') {
       j += 1
     }
-    if (j >= n || text[j] !== ']' || j + 1 >= n || text[j + 1] !== '(') {
-      out += text[i]!
-      i += 1
-      continue
-    }
-
-    // 扫描 `(` 到平衡的 `)`，遇到空白或换行说明不是合法内联链接目标
-    let k = j + 2
-    let depth = 1
-    let validTarget = k < n
-    while (k < n && depth > 0) {
-      const ch = text[k]!
-      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
-        validTarget = false
-        break
+    if (j < n && text[j] === ']' && j + 1 < n && text[j + 1] === '(') {
+      const closeParen = parenMatch.get(j + 1)
+      const label = text.slice(bracketStart + 1, j)
+      if (closeParen !== undefined && closeParen >= j + 2 && (isImage || label.length > 0)) {
+        parts.push(text.slice(cursor, i), isImage ? label.trim() : label)
+        cursor = closeParen + 1
+        i = cursor
+        continue
       }
-      if (ch === '(') depth += 1
-      else if (ch === ')') depth -= 1
-      k += 1
     }
 
-    const label = text.slice(bracketStart + 1, j)
-    if (validTarget && depth === 0 && (isImage || label.length > 0)) {
-      out += isImage ? label.trim() : label
-      i = k
-      continue
-    }
-
-    out += text[i]!
-    i += 1
+    // 若因遇到内层 `[` 中止，直接跳到该 `[`（或其前导 `!`），避免重复扫描区间
+    i = j < n && text[j] === '[' ? (j > i + 1 && text[j - 1] === '!' ? j - 1 : j) : i + 1
   }
 
-  return out
+  if (cursor === 0) return text
+  parts.push(text.slice(cursor))
+  return parts.join('')
 }
 
 /**

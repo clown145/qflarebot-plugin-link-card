@@ -1,8 +1,17 @@
 import { clipText, formatCompactCount, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
+  extractIsoDate,
+  formatDataMetricsRow,
+  mapHttpStatusToParseError,
+  pickAllowedHttpsImage,
+  PLUGIN_USER_AGENT,
+  tryParseJsonObject,
+} from './shared.js'
+import {
   computeRemainingTimeout,
   ParseError,
+  type CardMetaRow,
   type ExtractedTarget,
   type MetricItem,
   type ParsedLinkData,
@@ -12,26 +21,26 @@ import {
 
 const PROXY_IMAGE_HOST_SUFFIXES = ['.bsky.app', '.bsky.network'] as const
 
-interface BskyImageView {
+type BskyImageView = {
   thumb?: string
   fullsize?: string
   alt?: string
 }
 
-interface BskyExternalView {
+type BskyExternalView = {
   uri?: string
   title?: string
   description?: string
   thumb?: string
 }
 
-interface BskyAuthorView {
+type BskyAuthorView = {
   did?: string
   handle?: string
   displayName?: string
 }
 
-interface BskyQuotedRecordView {
+type BskyQuotedRecordView = {
   $type?: string
   author?: BskyAuthorView
   value?: {
@@ -48,7 +57,7 @@ interface BskyQuotedRecordView {
   }
 }
 
-interface BskyEmbedView {
+type BskyEmbedView = {
   $type?: string
   images?: BskyImageView[]
   external?: BskyExternalView
@@ -62,7 +71,7 @@ interface BskyEmbedView {
   record?: BskyQuotedRecordView
 }
 
-interface BskyPostView {
+type BskyPostView = {
   uri?: string
   author?: BskyAuthorView
   record?: {
@@ -75,7 +84,7 @@ interface BskyPostView {
   replyCount?: number
 }
 
-interface BskyPostThreadJson {
+type BskyPostThreadJson = {
   thread?: {
     $type?: string
     notFound?: boolean
@@ -84,40 +93,21 @@ interface BskyPostThreadJson {
   }
 }
 
-function isAllowedBskyImageUrl(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  if (!trimmed.startsWith('https://')) return undefined
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return undefined
-    const host = parsed.hostname.replace(/\.+$/, '').toLowerCase()
-    if (PROXY_IMAGE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
-      return parsed.href
-    }
-  } catch {
-    return undefined
-  }
-  return undefined
-}
-
 function extractBskyCoverUrl(embed: BskyEmbedView | undefined): string | undefined {
   if (!embed) return undefined
-  const candidates = [
-    embed.images?.[0]?.thumb,
-    embed.images?.[0]?.fullsize,
-    embed.media?.images?.[0]?.thumb,
-    embed.media?.images?.[0]?.fullsize,
-    embed.thumbnail,
-    embed.media?.thumbnail,
-    embed.external?.thumb,
-    embed.media?.external?.thumb,
-  ]
-  for (const candidate of candidates) {
-    const valid = isAllowedBskyImageUrl(candidate)
-    if (valid) return valid
-  }
-  return undefined
+  return pickAllowedHttpsImage(
+    [
+      embed.images?.[0]?.thumb,
+      embed.images?.[0]?.fullsize,
+      embed.media?.images?.[0]?.thumb,
+      embed.media?.images?.[0]?.fullsize,
+      embed.thumbnail,
+      embed.media?.thumbnail,
+      embed.external?.thumb,
+      embed.media?.external?.thumb,
+    ],
+    PROXY_IMAGE_HOST_SUFFIXES,
+  )
 }
 
 export async function parseBluesky(
@@ -144,33 +134,26 @@ export async function parseBluesky(
     allowHttp: false,
     headers: {
       accept: 'application/json',
-      'user-agent': 'qflarebot-plugin-link-card/0.2',
+      'user-agent': PLUGIN_USER_AGENT,
     },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   })
 
-  if (res.status === 400 || res.status === 404) {
-    throw new ParseError('not_found', '该 Bluesky 帖文不存在或已删除')
-  }
-  if (res.status === 429) {
-    throw new ParseError('rate_limit', 'Bluesky 接口限流，请稍后再试')
-  }
   if (!res.ok) {
-    throw new ParseError('upstream', `Bluesky 接口返回异常（HTTP ${res.status}）`)
-  }
-  if (res.truncated || !res.text) {
-    throw new ParseError('upstream', 'Bluesky 返回数据异常')
+    throw mapHttpStatusToParseError(res.status === 400 ? 404 : res.status, {
+      notFound: '该 Bluesky 帖文不存在或已删除',
+      rateLimit: 'Bluesky 接口限流，请稍后再试',
+      upstream: `Bluesky 接口返回异常（HTTP ${res.status}）`,
+    })
   }
 
-  let json: BskyPostThreadJson
-  try {
-    json = JSON.parse(res.text) as BskyPostThreadJson
-  } catch {
+  const json = tryParseJsonObject<BskyPostThreadJson>(res.text, res.truncated)
+  if (!json) {
     throw new ParseError('upstream', 'Bluesky 返回数据解析失败')
   }
 
-  const thread = json?.thread
+  const thread = json.thread
   const post = thread?.post
   if (!post) {
     if (thread?.blocked || thread?.$type?.toLowerCase().includes('blocked')) {
@@ -185,8 +168,7 @@ export async function parseBluesky(
   const badge = `@${handle}`
   const author = displayName || handle
 
-  const rawCreatedAt = typeof post.record?.createdAt === 'string' ? post.record.createdAt.trim() : ''
-  const publishedAt = rawCreatedAt ? rawCreatedAt.slice(0, 10) : undefined
+  const publishedAt = extractIsoDate(post.record?.createdAt)
 
   const metrics: MetricItem[] = []
   const likes = formatCompactCount(post.likeCount)
@@ -249,6 +231,19 @@ export const blueskyParser: SiteParserModule<'bluesky'> = {
   displayName: 'Bluesky',
   proxyImageHostSuffixes: PROXY_IMAGE_HOST_SUFFIXES,
   parse: parseBluesky,
+  formatCard(data, helpers) {
+    const subtitle = data.publishedAt ? `Bluesky · ${data.publishedAt}` : 'Bluesky'
+    const metaRows: CardMetaRow[] = []
+    const dataRow = formatDataMetricsRow(data.metrics, helpers)
+    if (dataRow) metaRows.push(dataRow)
+
+    return {
+      subtitle,
+      summarySubtitle: `Bluesky · ${data.badge}`,
+      metaRows,
+      quoteFirst: true,
+    }
+  },
   summaryPrompt() {
     return '你正在总结一条 Bluesky 社交帖文。请用清晰自然的中文分点输出（如原文为外语请准确翻译为自然流畅的中文）：1) 核心观点与主旨；2) 关键细节及附带链接或引用上下文；3) 要点总结。'
   },

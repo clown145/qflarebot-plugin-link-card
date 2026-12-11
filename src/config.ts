@@ -38,13 +38,13 @@ export interface Config {
   card_layout: CardLayout
   /** 卡片正文摘要最大字符数 */
   abstract_max_chars: number
-  /** 是否启用底部「AI 总结」回调按钮（需已安装并启用 llm 插件） */
+  /** 是否启用 AI 总结功能（同时控制卡片底部「AI 总结」回调按钮与 `/link sum` 指令，需已安装并启用 llm 插件） */
   ai_summary_enabled: boolean
   /** AI 总结使用的模型别名（留空则使用 llm 插件的默认模型） */
   llm_model: string
   /** AI 总结输出 token 上限 */
   summary_max_tokens: number
-  /** 单用户点击「AI 总结」的冷却时间（秒，Bot 管理员不受限） */
+  /** 单用户触发新 AI 总结的冷却时间（秒，同时作用于回调按钮与 `/link sum` 指令，Bot 管理员不受限） */
   summary_cooldown_seconds: number
   /** 卡片元信息与 AI 总结在 D1 中的缓存时长（小时） */
   cache_ttl_hours: number
@@ -86,7 +86,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
     enabled_sites: {
       type: 'array',
       title: '启用的站点',
-      description: '选择要解析的站点；未选中的站点在自动监听和 `/link` 中均会跳过。',
+      description: '选择要解析的站点；未选中的站点在自动监听、`/link`、`/link sum` 与 Agent 工具 `link-card.parse` 中均会跳过。',
       items: {
         oneOf: [
           { const: 'github', title: 'GitHub（仓库 / Issue / PR / Release）' },
@@ -104,7 +104,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
     parse_bare_arxiv: {
       type: 'boolean',
       title: '识别裸 arXiv 编号',
-      description: '自动识别消息中的 `arXiv:2501.12948` 格式论文编号。',
+      description: '自动识别消息中的 `arXiv:2501.12948` 格式论文编号（同时作用于自动监听、`/link`、`/link sum` 与 Agent 工具）。',
       default: DEFAULT_CONFIG.parse_bare_arxiv,
     },
     max_links_per_message: {
@@ -129,7 +129,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
         { const: 'markdown_only', title: '仅单条 Markdown 信息卡（不发封面图）' },
       ],
       title: '卡片形态',
-      description: 'QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。',
+      description: 'QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。注意：X / YouTube / Wikipedia / Bluesky 等海外图床封面需 Bot 已配置 `publicUrl` 才能经 Worker 代理发送。',
       default: DEFAULT_CONFIG.card_layout,
     },
     abstract_max_chars: {
@@ -142,8 +142,8 @@ export const CONFIG_SCHEMA: JsonSchema = {
     },
     ai_summary_enabled: {
       type: 'boolean',
-      title: '启用「AI 总结」回调按钮',
-      description: '仅在检测到已安装并启用 `llm` 插件时才会显示按钮；群友不点击不调模型、零费用。',
+      title: '启用「AI 总结」按钮与指令',
+      description: '同时控制卡片底部「AI 总结」回调按钮与 `/link sum` 指令；仅在检测到已安装并启用 `llm` 插件时可用，未触发时不调模型、零费用。',
       default: DEFAULT_CONFIG.ai_summary_enabled,
     },
     llm_model: {
@@ -190,7 +190,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
     request_timeout_ms: {
       type: 'integer',
       title: '站点抓取超时（毫秒）',
-      description: '单个外部站点请求的超时上限（3000–15000 ms）。',
+      description: '单个外部站点请求的超时上限（3000–15000 ms）；部分内部链路另设更低封顶（封面代理 ≤ 8s、Agent 工具 ≤ 11s、README 按需抓取 ≤ 4s）。',
       minimum: 3000,
       maximum: 15000,
       default: DEFAULT_CONFIG.request_timeout_ms,
@@ -199,7 +199,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
       type: 'string',
       writeOnly: true,
       title: 'GitHub Token（可选）',
-      description: '未填写时直接解析 GitHub 网页元信息与 raw README（不触碰易 403 限流的匿名 API）；填入只读 PAT 后改走鉴权 API（5,000 次/小时），可补全主语言、Open Issues 与完整 Issue/PR/Release 正文。',
+      description: '未填写时默认走 GitHub 网页 SSR + raw README，可免鉴权提取 Star、Fork、协议、Topics、简介、PR/Issue 状态与 Release 正文（不触碰易 403 限流的匿名 API）；填入只读 PAT 后改走鉴权 API（5,000 次/小时），可补全主语言、Open Issues、更新时间，以及 Issue/PR 的标签、评论数与完整正文。',
       default: '',
     },
   },

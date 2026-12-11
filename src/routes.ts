@@ -3,19 +3,18 @@ import { resolveConfig, type Config } from './config.js'
 import { DEFAULT_USER_AGENT } from './http.js'
 import { getProxyImageHostSuffixes } from './parsers/registry.js'
 import { loadCard } from './store.js'
-import { assertSafePublicUrl, isValidCardId } from './url-safety.js'
+import { assertSafePublicUrl, isValidCardId, UnsafeUrlError } from './url-safety.js'
 
 export const MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024
 const MAX_REDIRECTS = 3
 
-/** 仅放行 QQ 富媒体支持的常见光栅图类型，显式拒绝 image/svg+xml */
+/** 仅放行 QQ 富媒体支持的常见光栅图类型，显式拒绝 image/svg+xml 与 image/avif */
 const ALLOWED_IMAGE_TYPES = new Set([
   'image/jpeg',
   'image/jpg',
   'image/png',
   'image/webp',
   'image/gif',
-  'image/avif',
 ])
 
 function isRedirect(status: number): boolean {
@@ -120,10 +119,7 @@ export function createRoutes(fetchImpl?: typeof fetch, maxBytes = MAX_PROXY_IMAG
           for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
             const headers: Record<string, string> = {
               'user-agent': DEFAULT_USER_AGENT,
-              accept: 'image/avif,image/webp,image/apng,image/jpeg,image/png,image/gif,*/*;q=0.5',
-            }
-            if (card.data.coverReferer) {
-              headers.referer = card.data.coverReferer
+              accept: 'image/jpeg,image/png,image/gif,image/webp;q=0.8,*/*;q=0.5',
             }
             const attempt = await fetchFn(current.href, {
               method: 'GET',
@@ -171,7 +167,7 @@ export function createRoutes(fetchImpl?: typeof fetch, maxBytes = MAX_PROXY_IMAG
             'cache-control': 'public, max-age=3600',
             'x-content-type-options': 'nosniff',
           })
-          if (parsedLength !== undefined) {
+          if (parsedLength !== undefined && !res.headers.get('content-encoding')) {
             outHeaders.set('content-length', String(parsedLength))
           }
 
@@ -179,10 +175,17 @@ export function createRoutes(fetchImpl?: typeof fetch, maxBytes = MAX_PROXY_IMAG
             return new Response(null, { status: 502 })
           }
 
-          handedOffToStream = true
           const bounded = createBoundedStream(res.body, maxBytes, () => clearTimeout(timer))
+          handedOffToStream = true
           return new Response(bounded, { status: 200, headers: outHeaders })
-        } catch {
+        } catch (err) {
+          ctx.logger.warn('封面代理失败', {
+            id,
+            error: err instanceof Error ? err.message : String(err),
+          })
+          if (err instanceof UnsafeUrlError) {
+            return new Response('Forbidden', { status: 403 })
+          }
           return new Response('Bad Gateway', { status: 502 })
         } finally {
           if (!handedOffToStream) {

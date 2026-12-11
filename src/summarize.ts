@@ -95,23 +95,28 @@ function buildSystemPrompt(data: ParsedLinkData, extraPrompt: string): string {
   return rules.join('\n')
 }
 
-function buildUserContent(data: ParsedLinkData, extraContext?: string): string {
+export function buildUserContent(data: ParsedLinkData, extraContext?: string): string {
   const lines: string[] = [
     `平台：${data.siteLabel}（${data.badge}）`,
     `标题：${data.title}`,
   ]
-  if (data.author) lines.push(`作者/UP主：${data.author}`)
-  if (data.category) lines.push(`分类/标签：${data.category}`)
+  if (data.author) lines.push(`作者：${data.author}`)
+  if (data.category) lines.push(`标签/分类：${data.category}`)
   if (data.publishedAt) lines.push(`发布时间：${data.publishedAt}`)
   if (data.metrics.length > 0) {
     lines.push(`指标：${data.metrics.map((m) => `${m.label} ${m.value}`).join('，')}`)
   }
-  if (data.abstract) {
+  if (extraContext) {
+    if (data.abstract) {
+      lines.push('', `摘要/简介：\n${clipText(data.abstract, 3500)}`)
+    }
+    if (extraContext !== data.abstract) {
+      lines.push('', `补充正文：\n${clipText(extraContext, 9000)}`)
+    }
+  } else if (data.summaryContext) {
+    lines.push('', `正文/摘要：\n${clipText(data.summaryContext, 9000)}`)
+  } else if (data.abstract) {
     lines.push('', `摘要/简介：\n${clipText(data.abstract, 3500)}`)
-  }
-  const mergedContext = extraContext ?? data.summaryContext
-  if (mergedContext && mergedContext !== data.abstract) {
-    lines.push('', `补充正文：\n${clipText(mergedContext, 9000)}`)
   }
   return lines.join('\n')
 }
@@ -146,7 +151,7 @@ async function deliverCachedSummary(params: {
   const ok = await replySmart(
     session,
     ctx,
-    buildSummaryMessage({ data: card.data, summary: card.summary!, meta: card.summaryMeta, cached: true }),
+    buildSummaryMessage({ data: card.data, summary: card.summary!, meta: card.summaryMeta }),
   )
   if (!ok) {
     return fromButton ? 1 : undefined
@@ -185,7 +190,7 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
 
   const card: StoredCard | null = await loadCard(ctx.db, cardId, now)
   if (!card) {
-    const ok = await replySmart(session, ctx, '该链接卡片缓存已过期，请重新发送链接或使用 `/link <链接>`。')
+    const ok = await replySmart(session, ctx, '该链接卡片缓存已过期，请重新发送链接或使用 /link <链接>。')
     return !ok && fromButton ? 1 : undefined
   }
 
@@ -210,9 +215,10 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
   const lockToken = await acquireSummaryLock(ctx.db, cardId, 30_000, now)
   if (lockToken === null) {
     // 抢锁失败可能是另一路并发刚刚完成总结，重读一次若已有总结则直接零费用复用缓存
-    const refreshed = await loadCard(ctx.db, cardId, Date.now())
+    const reloadNow = options.now ?? Date.now()
+    const refreshed = await loadCard(ctx.db, cardId, reloadNow)
     if (refreshed?.summary) {
-      return deliverCachedSummary({ session, ctx, card: refreshed, sessionDedupeKey, fromButton, now: Date.now() })
+      return deliverCachedSummary({ session, ctx, card: refreshed, sessionDedupeKey, fromButton, now: reloadNow })
     }
     if (fromButton) return 2 // 正在由他人触发生成中
     await replySmart(session, ctx, '该链接的 AI 总结正在生成中，请稍候片刻再试。')
@@ -327,7 +333,7 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
     const sentOk = await replySmart(
       session,
       ctx,
-      buildSummaryMessage({ data: card.data, summary: summaryText, meta, cached: false }),
+      buildSummaryMessage({ data: card.data, summary: summaryText, meta }),
     )
     if (!sentOk) {
       return fromButton ? 1 : undefined
