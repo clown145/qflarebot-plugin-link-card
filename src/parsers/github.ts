@@ -161,13 +161,36 @@ function resolveRepoFromUrl(urlStr: string, fallbackOwner: string, fallbackRepo:
   return { owner: fallbackOwner, repo: fallbackRepo }
 }
 
-function cleanGithubOgDescription(raw: string | undefined, fullNameRe: string): string | undefined {
+const CONTRIBUTE_BOILERPLATE_RE = /Contribute to\s+\S+\s+development by creating an account on GitHub\.?$/i
+
+function cleanGithubOgDescription(raw: string | undefined, fullNameRe: string, dropIfBoilerplate = false): string | undefined {
   if (!raw) return undefined
+  // GitHub 对正文为空的 PR/Issue 会把整条仓库介绍 + "Contribute to ... on GitHub." 塞进 meta description，避免错把仓库简介当 PR 正文
+  if (dropIfBoilerplate && CONTRIBUTE_BOILERPLATE_RE.test(raw.trim())) {
+    return undefined
+  }
   const cleaned = raw
     .replace(new RegExp(`\\s*-\\s*${fullNameRe}$`, 'i'), '')
     .replace(/\s*Contribute to\s+\S+\s+development by creating an account on GitHub\.?$/i, '')
     .trim()
   return cleaned || undefined
+}
+
+/** 清洗 README 中的徽章图、HTML 排版标签与注释块，提升传给 AI 的有效信息密度 */
+export function cleanReadmeForSummary(raw: string): string {
+  const cleaned = raw
+    .replace(/<!--[\s\S]*?-->/g, '')
+    // 嵌套徽章图片链接 [![alt](img)](link) 与独立图片 ![alt](img)
+    .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    // 仅起排版/图片作用的 HTML 块与标签（保留正文内容）
+    .replace(/<picture\b[^>]*>[\s\S]*?<\/picture>/gi, '')
+    .replace(/<img\b[^>]*>/gi, '')
+    .replace(/<\/?(?:div|p|span|a|center|br|hr|picture|source|sub|sup|details|summary|table|thead|tbody|tr|td|th)\b[^>]*>/gi, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return clipText(cleaned || raw.trim(), 9000)
 }
 
 function extractReleaseMarkdownBody(html: string): string | undefined {
@@ -219,7 +242,8 @@ async function parseGithubHtml(
 
   const rawTitle = meta.title ? meta.title.replace(/^GitHub\s*-\s*/i, '').trim() : fullName
   let title = rawTitle
-  let description = cleanGithubOgDescription(meta.description, fullNameRe)
+  const isIssueOrPr = target.kind === 'issue' || target.kind === 'pull'
+  let description = cleanGithubOgDescription(meta.description, fullNameRe, isIssueOrPr)
   let summaryContext: string | undefined
   let author: string | undefined
   let publishedAt: string | undefined
@@ -511,26 +535,29 @@ export async function fetchGithubReadme(
   const ownerEnc = encodeURIComponent(owner)
   const repoEnc = encodeURIComponent(repo)
 
-  // 优先走 raw.githubusercontent.com（不耗 GitHub REST API 限额）
+  // 优先走 raw.githubusercontent.com（不耗 GitHub REST API 限额），兼容 README.md 与小写 readme.md
   const branches = defaultBranch ? [defaultBranch] : ['main', 'master']
+  const filenames = ['README.md', 'readme.md']
   for (const branch of branches) {
-    const remaining = readmeDeadline - Date.now()
-    if (remaining < 500) return undefined
-    const rawUrl = `https://raw.githubusercontent.com/${ownerEnc}/${repoEnc}/${encodeURIComponent(branch)}/README.md`
-    try {
-      const res = await fetchSafeText(rawUrl, {
-        timeoutMs: Math.min(options.config.request_timeout_ms, remaining),
-        maxBytes: 64 * 1024,
-        allowHttp: false,
-        headers: { accept: 'text/plain, text/markdown' },
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      })
-      if (res.ok && res.text.trim()) {
-        return clipText(res.text, 9000)
+    for (const filename of filenames) {
+      const remaining = readmeDeadline - Date.now()
+      if (remaining < 500) return undefined
+      const rawUrl = `https://raw.githubusercontent.com/${ownerEnc}/${repoEnc}/${encodeURIComponent(branch)}/${filename}`
+      try {
+        const res = await fetchSafeText(rawUrl, {
+          timeoutMs: Math.min(options.config.request_timeout_ms, remaining),
+          maxBytes: 64 * 1024,
+          allowHttp: false,
+          headers: { accept: 'text/plain, text/markdown' },
+          ...(options.signal ? { signal: options.signal } : {}),
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        })
+        if (res.ok && res.text.trim()) {
+          return cleanReadmeForSummary(res.text)
+        }
+      } catch {
+        // 忽略单分支/文件名尝试失败，继续兜底
       }
-    } catch {
-      // 忽略单分支尝试失败，继续兜底
     }
   }
 
@@ -552,7 +579,7 @@ export async function fetchGithubReadme(
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     })
     if (apiRes.ok && apiRes.text.trim()) {
-      return clipText(apiRes.text, 9000)
+      return cleanReadmeForSummary(apiRes.text)
     }
   } catch {
     // 抓取失败时静默退回仅基于仓库描述总结

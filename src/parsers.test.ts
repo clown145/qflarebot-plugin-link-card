@@ -200,7 +200,10 @@ describe('site parsers', () => {
         })
       }
       if (url === 'https://raw.githubusercontent.com/neworg/newrepo/main/README.md') {
-        return new Response('# NewRepo\nServerless QQ Bot on Cloudflare Workers.', { status: 200 })
+        return new Response(
+          '<!-- comment -->\n<div align="center"><img src="logo.png"/></div>\n[![CI](https://img.shields.io/badge/ci-pass-green)](https://example.com)\n# NewRepo\nServerless QQ Bot on Cloudflare Workers.',
+          { status: 200 },
+        )
       }
       return new Response('err', { status: 403 })
     })
@@ -215,6 +218,9 @@ describe('site parsers', () => {
 
     const readme = await fetchGithubReadme('neworg', 'newrepo', 'main', { config: cfg, fetchImpl: mockFetch })
     expect(readme).toContain('Serverless QQ Bot')
+    expect(readme).not.toContain('img.shields.io')
+    expect(readme).not.toContain('<img')
+    expect(readme).not.toContain('<!-- comment -->')
 
     // 配置 github_token 时，超 256 KB 截断或损坏的 GitHub API JSON 不抛 SyntaxError，平滑降级到 HTML
     const truncatedJsonFetch = vi.fn<typeof fetch>(async (input) => {
@@ -249,7 +255,7 @@ describe('site parsers', () => {
         return new Response(
           `<html><head>
             <meta property="og:title" content="Create LICENSE by yusukebe · Pull Request #1 · honojs/hono">
-            <meta property="og:description" content="Add MIT license file">
+            <meta name="description" content="Web framework built on Web Standards. Contribute to honojs/hono development by creating an account on GitHub.">
           </head><body><script type="application/json">{"state":"MERGED","createdAt":"2021-12-14T20:19:48Z"}</script></body></html>`,
           { status: 200, headers: { 'content-type': 'text/html' } },
         )
@@ -277,6 +283,7 @@ describe('site parsers', () => {
     expect(prRes.data.title).toBe('Create LICENSE')
     expect(prRes.data.author).toBe('yusukebe')
     expect(prRes.data.publishedAt).toBe('2021-12-14')
+    expect(prRes.data.abstract).toBeUndefined()
     expect(prRes.data.metrics).toEqual([
       { label: '类型', value: 'PR' },
       { label: '状态', value: 'Merged' },

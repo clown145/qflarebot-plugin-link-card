@@ -41,6 +41,32 @@ export interface RenderedCard {
   hasAiButton: boolean
 }
 
+function formatCodePill(raw: string): string {
+  const clean = raw.replace(/[`\r\n]+/g, '').trim()
+  return clean ? `\`${clean}\`` : ''
+}
+
+function formatTagPills(category: string): { md: string; plain: string } {
+  const tags = category
+    .split(/\s*\/\s*/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 6)
+  return {
+    md: tags.map(formatCodePill).filter(Boolean).join(' '),
+    plain: tags.join(' / '),
+  }
+}
+
+const PILL_METRIC_LABELS = new Set(['协议', '语言', '状态', '版本', '领域', '类型'])
+
+function formatMetricMd(m: { label: string; value: string }): string {
+  if (PILL_METRIC_LABELS.has(m.label)) {
+    return `**${escapeMarkdown(m.label)}** ${formatCodePill(m.value)}`
+  }
+  return `**${escapeMarkdown(m.label)}** ${escapeMarkdown(m.value)}`
+}
+
 export function buildLinkCardMessage(params: {
   id: string
   data: ParsedLinkData
@@ -54,52 +80,171 @@ export function buildLinkCardMessage(params: {
   const safeTitle = sanitizeForQQText(data.title) || data.badge
   const safeAuthor = data.author ? sanitizeForQQText(data.author) : undefined
   const safeCategory = data.category ? sanitizeForQQText(data.category) : undefined
+  const sanitizedAbstract = data.abstract ? sanitizeForQQText(data.abstract) : ''
+  const excerpt = sanitizedAbstract ? clipText(sanitizedAbstract, config.abstract_max_chars) : ''
 
-  const metaParts: string[] = [data.badge]
-  if (safeAuthor) metaParts.push(safeAuthor)
-  if (safeCategory) metaParts.push(safeCategory)
-  if (data.publishedAt) metaParts.push(data.publishedAt)
+  const mdLines: string[] = [`### ${escapeMarkdown(safeTitle)}`]
+  const plainLines: string[] = [safeTitle]
 
-  const mdLines: string[] = [
-    `### 【${escapeMarkdown(data.siteLabel)}】${escapeMarkdown(safeTitle)}`,
-    escapeMarkdown(metaParts.join(' · ')),
-  ]
-  const plainLines: string[] = [`【${data.siteLabel}】${safeTitle}`, metaParts.join(' · ')]
+  let subtitle = `${data.siteLabel} · ${data.badge}`
+  const mdMetaRows: string[] = []
+  const plainMetaRows: string[] = []
 
-  if (data.metrics.length > 0) {
-    const mdMetricStr = data.metrics
-      .map((m) => `**${escapeMarkdown(m.label)}** ${escapeMarkdown(m.value)}`)
-      .join(' ｜ ')
-    const plainMetricStr = data.metrics.map((m) => `${m.label} ${m.value}`).join(' | ')
-    mdLines.push('', mdMetricStr)
-    plainLines.push(plainMetricStr)
-  }
-
-  if (data.abstract) {
-    const sanitizedAbstract = sanitizeForQQText(data.abstract)
-    const excerpt = clipText(sanitizedAbstract, config.abstract_max_chars)
-    if (excerpt) {
-      const quoted = excerpt
-        .split('\n')
-        .map((line) => `> ${escapeMarkdown(line)}`)
-        .join('\n')
-      mdLines.push('', quoted)
-      plainLines.push('', excerpt)
+  if (data.site === 'github') {
+    const ghKind = data.githubMeta?.kind ?? 'repo'
+    if (ghKind === 'repo') {
+      subtitle = data.publishedAt ? `GitHub 仓库 · 更新 ${data.publishedAt}` : 'GitHub 仓库'
+      if (data.metrics.length > 0) {
+        mdMetaRows.push(`- **数据**：${data.metrics.map(formatMetricMd).join(' ｜ ')}`)
+        plainMetaRows.push(`数据：${data.metrics.map((m) => `${m.label} ${m.value}`).join(' | ')}`)
+      }
+      if (safeCategory) {
+        const pills = formatTagPills(safeCategory)
+        if (pills.md) {
+          mdMetaRows.push(`- **标签**：${pills.md}`)
+          plainMetaRows.push(`标签：${pills.plain}`)
+        }
+      }
+    } else if (ghKind === 'pull' || ghKind === 'issue') {
+      subtitle = `GitHub ${ghKind === 'pull' ? 'PR' : 'Issue'} · ${data.badge}`
+      const detailMetrics = data.metrics.filter((m) => m.label !== '类型')
+      if (detailMetrics.length > 0) {
+        mdMetaRows.push(`- ${detailMetrics.map(formatMetricMd).join(' ｜ ')}`)
+        plainMetaRows.push(detailMetrics.map((m) => `${m.label}：${m.value}`).join(' | '))
+      }
+      const authorDateMd: string[] = []
+      const authorDatePlain: string[] = []
+      if (safeAuthor) {
+        authorDateMd.push(`**作者**：${escapeMarkdown(safeAuthor)}`)
+        authorDatePlain.push(`作者：${safeAuthor}`)
+      }
+      if (data.publishedAt) {
+        authorDateMd.push(`**时间**：${escapeMarkdown(data.publishedAt)}`)
+        authorDatePlain.push(`时间：${data.publishedAt}`)
+      }
+      if (authorDateMd.length > 0) {
+        mdMetaRows.push(`- ${authorDateMd.join(' ｜ ')}`)
+        plainMetaRows.push(authorDatePlain.join(' | '))
+      }
+      if (safeCategory) {
+        const pills = formatTagPills(safeCategory)
+        if (pills.md) {
+          mdMetaRows.push(`- **标签**：${pills.md}`)
+          plainMetaRows.push(`标签：${pills.plain}`)
+        }
+      }
+    } else {
+      const repoLabel = data.githubMeta ? `${data.githubMeta.owner}/${data.githubMeta.repo}` : data.badge
+      subtitle = `GitHub Release · ${repoLabel}`
+      const relMd: string[] = []
+      const relPlain: string[] = []
+      for (const m of data.metrics) {
+        relMd.push(formatMetricMd(m))
+        relPlain.push(`${m.label}：${m.value}`)
+      }
+      if (data.publishedAt) {
+        relMd.push(`**发布**：${escapeMarkdown(data.publishedAt)}`)
+        relPlain.push(`发布：${data.publishedAt}`)
+      }
+      if (safeAuthor) {
+        relMd.push(`**发布者**：${escapeMarkdown(safeAuthor)}`)
+        relPlain.push(`发布者：${safeAuthor}`)
+      }
+      if (relMd.length > 0) {
+        mdMetaRows.push(`- ${relMd.join(' ｜ ')}`)
+        plainMetaRows.push(relPlain.join(' | '))
+      }
+    }
+  } else if (data.site === 'arxiv') {
+    const cleanId = data.badge.replace(/^arXiv:/i, '')
+    subtitle = `arXiv · ${cleanId}`
+    if (safeAuthor) {
+      mdMetaRows.push(`- **作者**：${escapeMarkdown(safeAuthor)}`)
+      plainMetaRows.push(`作者：${safeAuthor}`)
+    }
+    if (data.metrics.length > 0) {
+      mdMetaRows.push(`- ${data.metrics.map(formatMetricMd).join(' ｜ ')}`)
+      plainMetaRows.push(data.metrics.map((m) => `${m.label}：${m.value}`).join(' | '))
+    }
+    if (safeCategory) {
+      mdMetaRows.push(`- **备注**：${escapeMarkdown(safeCategory)}`)
+      plainMetaRows.push(`备注：${safeCategory}`)
+    }
+  } else if (data.site === 'bilibili') {
+    subtitle = `B 站 · ${data.badge}`
+    const durationMetric = data.metrics.find((m) => m.label === '时长')
+    const statMetrics = data.metrics.filter((m) => m.label !== '时长')
+    const infoMd: string[] = []
+    const infoPlain: string[] = []
+    if (safeAuthor) {
+      infoMd.push(`**UP 主**：${escapeMarkdown(safeAuthor)}`)
+      infoPlain.push(`UP 主：${safeAuthor}`)
+    }
+    if (safeCategory) {
+      infoMd.push(`**分区**：${formatCodePill(safeCategory)}`)
+      infoPlain.push(`分区：${safeCategory}`)
+    }
+    if (durationMetric) {
+      infoMd.push(`**时长**：${escapeMarkdown(durationMetric.value)}`)
+      infoPlain.push(`时长：${durationMetric.value}`)
+    }
+    if (infoMd.length > 0) {
+      mdMetaRows.push(`- ${infoMd.join(' ｜ ')}`)
+      plainMetaRows.push(infoPlain.join(' | '))
+    }
+    if (statMetrics.length > 0) {
+      mdMetaRows.push(`- **数据**：${statMetrics.map(formatMetricMd).join(' ｜ ')}`)
+      plainMetaRows.push(`数据：${statMetrics.map((m) => `${m.label} ${m.value}`).join(' | ')}`)
+    }
+  } else {
+    // 知乎
+    subtitle = data.publishedAt ? `${data.badge} · ${data.publishedAt}` : data.badge
+    if (safeAuthor) {
+      mdMetaRows.push(`- **作者**：${escapeMarkdown(safeAuthor)}`)
+      plainMetaRows.push(`作者：${safeAuthor}`)
+    }
+    if (data.metrics.length > 0) {
+      mdMetaRows.push(`- **数据**：${data.metrics.map(formatMetricMd).join(' ｜ ')}`)
+      plainMetaRows.push(`数据：${data.metrics.map((m) => `${m.label} ${m.value}`).join(' | ')}`)
     }
   }
 
-  if (data.degraded) {
-    mdLines.push('', '注：上游触发限流或风控，已降级展示基础信息')
-    plainLines.push('注：上游触发限流或风控，已降级展示基础信息')
+  mdLines.push(`*${escapeMarkdown(subtitle)}*`)
+  plainLines.push(subtitle)
+
+  // GitHub 仓库把一句话简介放在最前面，紧接核心数据与标签；论文/文章/视频先给结构化元信息再给摘录
+  const quoteFirst = data.site === 'github' && (data.githubMeta?.kind ?? 'repo') === 'repo'
+  const appendQuote = () => {
+    if (!excerpt) return
+    const quoted = excerpt
+      .split('\n')
+      .map((line) => `> ${escapeMarkdown(line)}`)
+      .join('\n')
+    mdLines.push('', quoted)
+    plainLines.push('', excerpt)
+  }
+  const appendMeta = () => {
+    if (mdMetaRows.length === 0) return
+    mdLines.push('', ...mdMetaRows)
+    plainLines.push('', ...plainMetaRows)
   }
 
-  if (showAiButton) {
-    mdLines.push('', '---', '点击下方按钮按需生成 AI 总结（未点击不消耗模型额度）')
+  if (quoteFirst) {
+    appendQuote()
+    appendMeta()
+  } else {
+    appendMeta()
+    appendQuote()
+  }
+
+  if (data.degraded) {
+    mdLines.push('', '*注：上游受限，部分信息可能不完整*')
+    plainLines.push('', '注：上游受限，部分信息可能不完整')
   }
 
   const markdown = mdLines.join('\n')
   const plain = plainLines.join('\n')
-  const plainWithSumHint = showAiButton ? `${plain}\n---\n发送 /link sum ${id} 可生成 AI 总结` : plain
+  const plainWithSumHint = showAiButton ? `${plain}\n\n发送 /link sum ${id} 生成 AI 总结` : plain
 
   const message: OutgoingMessage = showAiButton
     ? {
@@ -129,29 +274,29 @@ export function buildSummaryMessage(params: {
   meta: SummaryMeta | null
   cached: boolean
 }): OutgoingMessage {
-  const { data, meta, cached } = params
+  const { data, meta } = params
   const safeTitle = sanitizeForQQText(data.title) || data.badge
   const cleanSummary = sanitizeSummaryForQQ(params.summary)
   const modelLabel = meta?.alias || meta?.model || 'LLM'
-  const footer = cached ? `命中缓存 · 由 ${modelLabel} 总结` : `由 ${modelLabel} 按需生成`
+  const subtitle = `${data.siteLabel} · ${data.badge}`
 
   const md = [
     `### AI 总结 · ${escapeMarkdown(safeTitle)}`,
-    `${escapeMarkdown(data.siteLabel)} · ${escapeMarkdown(data.badge)}`,
+    `*${escapeMarkdown(subtitle)}*`,
     '',
     cleanSummary,
     '',
     '---',
-    escapeMarkdown(footer),
+    `*模型：${escapeMarkdown(modelLabel)}*`,
   ].join('\n')
 
   const plain = [
-    `【AI 总结】${safeTitle}`,
-    `${data.siteLabel} · ${data.badge}`,
+    `AI 总结 · ${safeTitle}`,
+    subtitle,
     '',
     cleanSummary,
     '',
-    footer,
+    `模型：${modelLabel}`,
   ].join('\n')
 
   return {
@@ -161,38 +306,34 @@ export function buildSummaryMessage(params: {
 }
 
 export function buildHelpMessage(config: Config, llmAvailable: boolean): OutgoingMessage {
-  const sitesText =
-    config.enabled_sites.length > 0
-      ? config.enabled_sites.map((s) => SITE_DISPLAY_NAMES[s] ?? s).join(' / ')
-      : '（未启用任何站点）'
+  const siteLabels = config.enabled_sites.map((s) => SITE_DISPLAY_NAMES[s] ?? s)
+  const sitesMd = siteLabels.length > 0 ? siteLabels.map(formatCodePill).join(' ') : '*未启用*'
+  const sitesPlain = siteLabels.length > 0 ? siteLabels.join(' / ') : '未启用'
   const autoText = config.auto_parse_enabled ? '开启' : '关闭'
   const aiText = !config.ai_summary_enabled
     ? '已关闭'
     : llmAvailable
-      ? `可用（按需点击，零预消费${config.llm_model ? `，模型 ${config.llm_model}` : ''}）`
-      : '未检测到 llm 插件（仅展示卡片）'
+      ? config.llm_model
+        ? `已启用 · ${config.llm_model}`
+        : '已启用'
+      : '未配置 LLM'
 
   const md = [
-    '### Link Card 智能链接卡片',
+    '### 链接卡片',
+    '*自动解析常见平台链接并生成精炼卡片*',
     '',
-    '自动识别群聊与单聊中的常见平台链接，发送精炼信息卡片；底部可选挂「AI 总结」回调按钮，点击后才按需调用大模型。',
-    '',
-    '**支持站点**',
-    `- ${escapeMarkdown(sitesText)}`,
-    '',
-    '**常用指令**',
-    '- `/link <链接>` — 手动解析链接卡片（也支持引用含链接的消息后直接发送 `/link`）',
-    '- `/link sum <链接或短ID>` — 解析并直接生成 AI 总结',
-    '- `/link help` — 查看当前帮助与运行状态',
+    `- **支持站点**：${sitesMd}`,
+    '- **手动解析**：`/link <链接>` 或引用消息后发送 `/link`',
+    '- **直接总结**：`/link sum <链接或短ID>`',
     '',
     '---',
-    `自动监听：${autoText} ｜ AI 总结：${escapeMarkdown(aiText)}`,
+    `*自动监听：${autoText} ｜ AI 总结：${escapeMarkdown(aiText)}*`,
   ].join('\n')
 
   const plain = [
-    'Link Card 智能链接卡片',
-    `支持站点：${sitesText}`,
-    '/link <链接> — 解析链接（可引用消息）',
+    '链接卡片',
+    `支持站点：${sitesPlain}`,
+    '/link <链接> — 解析链接，支持引用消息',
     '/link sum <链接或短ID> — 解析并生成 AI 总结',
     `自动监听：${autoText} | AI 总结：${aiText}`,
   ].join('\n')

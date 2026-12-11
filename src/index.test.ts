@@ -246,8 +246,13 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(s1!.replies).toHaveLength(2)
     expect(s1!.replies[0]).toEqual({ image: { url: 'https://opengraph.githubassets.com/1/QFlareBot/QFlareBot' } })
     const cardMsg = s1!.replies[1]
-    expect(getMarkdown(cardMsg)).toContain('【GitHub】QFlareBot/QFlareBot')
-    expect(getMarkdown(cardMsg)).not.toContain('https://docs.example.com')
+    const cardMd = getMarkdown(cardMsg)
+    expect(cardMd).toContain('### QFlareBot/QFlareBot')
+    expect(cardMd).toContain('- **数据**：')
+    expect(cardMd).toContain('- **标签**：`cloudflare` `qqbot`')
+    expect(cardMd).not.toContain('【GitHub】')
+    expect(cardMd).not.toContain('未点击不消耗')
+    expect(cardMd).not.toContain('https://docs.example.com')
     const sumBtn = findButton(cardMsg, SUMMARY_BUTTON_ID)
     expect(sumBtn).toBeDefined()
     expect(chatSpy).toHaveBeenCalledTimes(0)
@@ -301,7 +306,8 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     })
     expect(b3.code).toBeUndefined()
     expect(chatSpy).toHaveBeenCalledTimes(1)
-    expect(getMarkdown(b3.session.replies[0])).toContain('命中缓存')
+    expect(getMarkdown(b3.session.replies[0])).toContain('AI 总结 · QFlareBot/QFlareBot')
+    expect(getMarkdown(b3.session.replies[0])).toContain('*模型：mini*')
   })
 
   it('respects 5 passive reply limit for 3 links in image_and_card mode and avoids orphan covers', async () => {
@@ -385,7 +391,8 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
 
     const s = await runAllMatchingRegex('https://github.com/a/b 和 BV1GJ411x7h7', ctx)
     expect(s!.replies).toHaveLength(1)
-    expect(getMarkdown(s!.replies[0])).toContain('【GitHub】a/b')
+    expect(getMarkdown(s!.replies[0])).toContain('### a/b')
+    expect(getMarkdown(s!.replies[0])).toContain('*GitHub 仓库*')
   })
 
   it('hides AI button without llm service, merges guild cover+text, and skips unproxied Zhihu cover without publicUrl', async () => {
@@ -486,13 +493,14 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     })
     expect(failedCode).toBe(1)
 
-    // 紧接着正常发送应当成功（没有被误写冷却返回 3）
+    // 紧接着正常发送应当成功（没有被误写冷却返回 3，且复用缓存不重复调 LLM）
     const recovered = await runButton(plugin, SUMMARY_BUTTON_ID, cardId, {
       ctx,
       session: { targetId: 'g-retry', userId: 'u4' },
     })
     expect(recovered.code).toBeUndefined()
-    expect(getMarkdown(recovered.session.replies[0])).toContain('命中缓存')
+    expect(chatSpy).toHaveBeenCalledTimes(2)
+    expect(getMarkdown(recovered.session.replies[0])).toContain('第二次重试成功')
   })
 
   it('supports quoted /link, degrades cleanly across multiple links on 50056, and summarizes via /link sum <cardId>', async () => {
