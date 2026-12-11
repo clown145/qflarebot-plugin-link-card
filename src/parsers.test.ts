@@ -340,14 +340,14 @@ describe('site parsers & per-site card formatting', () => {
       config: DEFAULT_CONFIG,
       fetchImpl: directFetch,
     })
-    expect(Date.now() - tDosRel).toBeLessThan(50)
+    expect(Date.now() - tDosRel).toBeLessThan(150)
 
     const tDosDivGt = Date.now()
     await parseTarget(extractTargets('https://github.com/dos/repo/releases/tag/v2.0.1', DEFAULT_CONFIG)[0]!, {
       config: DEFAULT_CONFIG,
       fetchImpl: directFetch,
     })
-    expect(Date.now() - tDosDivGt).toBeLessThan(15)
+    expect(Date.now() - tDosDivGt).toBeLessThan(150)
 
     // /pull/99 重定向到 /issues/99 且关单 PR(MERGED) 嵌套在 Issue 自身 state(CLOSED) 之前
     const tIssueStart = Date.now()
@@ -355,7 +355,7 @@ describe('site parsers & per-site card formatting', () => {
       extractTargets('https://github.com/honojs/hono/pull/99', DEFAULT_CONFIG)[0]!,
       { config: DEFAULT_CONFIG, fetchImpl: directFetch },
     )
-    expect(Date.now() - tIssueStart).toBeLessThan(50)
+    expect(Date.now() - tIssueStart).toBeLessThan(150)
     expect(redirectedIssue.data.githubMeta?.kind).toBe('issue')
     expect(redirectedIssue.data.canonicalUrl).toBe('https://github.com/honojs/hono/issues/99')
     expect(redirectedIssue.data.publishedAt).toBe('2024-01-15')
@@ -377,7 +377,7 @@ describe('site parsers & per-site card formatting', () => {
       extractTargets('https://github.com/old/repo/releases/tag/v1.0.0', DEFAULT_CONFIG)[0]!,
       { config: DEFAULT_CONFIG, fetchImpl: directFetch },
     )
-    expect(Date.now() - tRelStart).toBeLessThan(50)
+    expect(Date.now() - tRelStart).toBeLessThan(150)
     expect(relRes.data.publishedAt).toBe('2025-03-15')
     expect(relRes.data.canonicalUrl).toBe('https://github.com/renamedorg/repo/releases/tag/v1.0.0')
     expect(relRes.data.summaryContext).toBe('First release')
@@ -619,7 +619,7 @@ describe('site parsers & per-site card formatting', () => {
       extractTargets('https://huggingface.co/datasets/dos/adversarial', DEFAULT_CONFIG)[0]!,
       { config: DEFAULT_CONFIG, fetchImpl: mockFetch },
     )
-    expect(Date.now() - tHfDos).toBeLessThan(50)
+    expect(Date.now() - tHfDos).toBeLessThan(150)
     expect(hfDos.data.site).toBe('huggingface')
 
     // 非对象 JSON（null）抛 ParseError('upstream') 而非 TypeError

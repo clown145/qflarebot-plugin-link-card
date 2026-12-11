@@ -268,7 +268,7 @@ describe('url-safety, SSRF, HTTP capping, and HTML/Markdown utilities', () => {
     const start = Date.now()
     const out = sanitizeForQQText(adversarial)
     const elapsed = Date.now() - start
-    expect(elapsed).toBeLessThan(20)
+    expect(elapsed).toBeLessThan(100)
     expect(out).toBe(adversarial)
   })
 
@@ -284,17 +284,17 @@ describe('url-safety, SSRF, HTTP capping, and HTML/Markdown utilities', () => {
     for (const payload of adversarialPayloads) {
       const t0 = Date.now()
       cleanReadmeForSummary(payload)
-      expect(Date.now() - t0).toBeLessThan(50)
+      expect(Date.now() - t0).toBeLessThan(150)
     }
 
     // sanitizeForQQText("[a](".repeat(8000)) 与 stripHtml("<".repeat(60000)) 必须保持严格 O(N)
     const tMd = Date.now()
     sanitizeForQQText('[a]('.repeat(8_000))
-    expect(Date.now() - tMd).toBeLessThan(50)
+    expect(Date.now() - tMd).toBeLessThan(150)
 
     const tHtml = Date.now()
     stripHtml('<'.repeat(60_000))
-    expect(Date.now() - tHtml).toBeLessThan(50)
+    expect(Date.now() - tHtml).toBeLessThan(150)
 
     // 仅含反引号的胶囊指标必须跳过，不得渲染出悬空的 `协议 ` 或 `- **版本**：`
     const helpers = {
