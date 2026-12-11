@@ -2,17 +2,10 @@ import { button, keyboard } from '@qqbot/sdk'
 import type { OutgoingMessage, PluginContext, SendResult, Session } from '@qqbot/sdk'
 import type { Config } from './config.js'
 import { clipText, escapeMarkdown, sanitizeForQQText, sanitizeSummaryForQQ } from './html.js'
-import type { ParsedLinkData } from './parsers/types.js'
+import { getSiteDisplayName, type ParsedLinkData } from './parsers/index.js'
 import type { SummaryMeta } from './store.js'
 
 export const SUMMARY_BUTTON_ID = 'lc_sum'
-
-const SITE_DISPLAY_NAMES: Record<string, string> = {
-  bilibili: 'B 站',
-  github: 'GitHub',
-  arxiv: 'arXiv',
-  zhihu: '知乎',
-}
 
 export interface ReplyBudget {
   /** 本次事件剩余的被动回复条数（QQ 默认上限 5） */
@@ -58,7 +51,7 @@ function formatTagPills(category: string): { md: string; plain: string } {
   }
 }
 
-const PILL_METRIC_LABELS = new Set(['协议', '语言', '状态', '版本', '领域', '类型'])
+const PILL_METRIC_LABELS = new Set(['协议', '语言', '状态', '版本', '领域', '类型', '任务', '框架'])
 
 function formatMetricMd(m: { label: string; value: string }): string {
   if (PILL_METRIC_LABELS.has(m.label)) {
@@ -162,44 +155,47 @@ export function buildLinkCardMessage(params: {
       mdMetaRows.push(`- **作者**：${escapeMarkdown(safeAuthor)}`)
       plainMetaRows.push(`作者：${safeAuthor}`)
     }
-    if (data.metrics.length > 0) {
-      mdMetaRows.push(`- ${data.metrics.map(formatMetricMd).join(' ｜ ')}`)
-      plainMetaRows.push(data.metrics.map((m) => `${m.label}：${m.value}`).join(' | '))
+    const nonDupMetrics = data.metrics.filter((m) => !(m.label === '作者' && safeAuthor))
+    if (nonDupMetrics.length > 0) {
+      mdMetaRows.push(`- ${nonDupMetrics.map(formatMetricMd).join(' ｜ ')}`)
+      plainMetaRows.push(nonDupMetrics.map((m) => `${m.label}：${m.value}`).join(' | '))
     }
     if (safeCategory) {
       mdMetaRows.push(`- **备注**：${escapeMarkdown(safeCategory)}`)
       plainMetaRows.push(`备注：${safeCategory}`)
     }
-  } else if (data.site === 'bilibili') {
-    subtitle = `B 站 · ${data.badge}`
-    const durationMetric = data.metrics.find((m) => m.label === '时长')
-    const statMetrics = data.metrics.filter((m) => m.label !== '时长')
-    const infoMd: string[] = []
-    const infoPlain: string[] = []
+  } else if (data.site === 'twitter' || data.site === 'bluesky') {
+    const platformName = data.site === 'twitter' ? 'X' : 'Bluesky'
+    const subParts: string[] = [data.badge.startsWith('X 长文') ? data.badge : platformName]
+    if (data.publishedAt) subParts.push(data.publishedAt)
+    subtitle = subParts.join(' · ')
+    if (data.metrics.length > 0) {
+      mdMetaRows.push(`- **数据**：${data.metrics.map(formatMetricMd).join(' ｜ ')}`)
+      plainMetaRows.push(`数据：${data.metrics.map((m) => `${m.label} ${m.value}`).join(' | ')}`)
+    }
+  } else if (data.site === 'youtube') {
+    const typeMetric = data.metrics.find((m) => m.label === '类型')
+    subtitle = typeMetric ? `YouTube ${typeMetric.value}` : 'YouTube'
     if (safeAuthor) {
-      infoMd.push(`**UP 主**：${escapeMarkdown(safeAuthor)}`)
-      infoPlain.push(`UP 主：${safeAuthor}`)
+      mdMetaRows.push(`- **频道**：${escapeMarkdown(safeAuthor)}`)
+      plainMetaRows.push(`频道：${safeAuthor}`)
     }
-    if (safeCategory) {
-      infoMd.push(`**分区**：${formatCodePill(safeCategory)}`)
-      infoPlain.push(`分区：${safeCategory}`)
+    const otherMetrics = data.metrics.filter((m) => m.label !== '类型')
+    if (otherMetrics.length > 0) {
+      mdMetaRows.push(`- **数据**：${otherMetrics.map(formatMetricMd).join(' ｜ ')}`)
+      plainMetaRows.push(`数据：${otherMetrics.map((m) => `${m.label} ${m.value}`).join(' | ')}`)
     }
-    if (durationMetric) {
-      infoMd.push(`**时长**：${escapeMarkdown(durationMetric.value)}`)
-      infoPlain.push(`时长：${durationMetric.value}`)
-    }
-    if (infoMd.length > 0) {
-      mdMetaRows.push(`- ${infoMd.join(' ｜ ')}`)
-      plainMetaRows.push(infoPlain.join(' | '))
-    }
-    if (statMetrics.length > 0) {
-      mdMetaRows.push(`- **数据**：${statMetrics.map(formatMetricMd).join(' ｜ ')}`)
-      plainMetaRows.push(`数据：${statMetrics.map((m) => `${m.label} ${m.value}`).join(' | ')}`)
-    }
-  } else {
-    // 知乎
-    subtitle = data.publishedAt ? `${data.badge} · ${data.publishedAt}` : data.badge
-    if (safeAuthor) {
+  } else if (data.site === 'huggingface') {
+    const hfKind = data.hfMeta?.kind ?? 'model'
+    const kindLabel =
+      hfKind === 'dataset' ? '数据集' : hfKind === 'space' ? 'Space' : hfKind === 'paper' ? '论文' : '模型'
+    subtitle =
+      hfKind === 'paper'
+        ? `Hugging Face 论文 · ${data.badge}`
+        : data.publishedAt
+          ? `Hugging Face ${kindLabel} · 更新 ${data.publishedAt}`
+          : `Hugging Face ${kindLabel}`
+    if (hfKind === 'paper' && safeAuthor) {
       mdMetaRows.push(`- **作者**：${escapeMarkdown(safeAuthor)}`)
       plainMetaRows.push(`作者：${safeAuthor}`)
     }
@@ -207,13 +203,60 @@ export function buildLinkCardMessage(params: {
       mdMetaRows.push(`- **数据**：${data.metrics.map(formatMetricMd).join(' ｜ ')}`)
       plainMetaRows.push(`数据：${data.metrics.map((m) => `${m.label} ${m.value}`).join(' | ')}`)
     }
+    if (safeCategory) {
+      const pills = formatTagPills(safeCategory)
+      if (pills.md) {
+        mdMetaRows.push(`- **标签**：${pills.md}`)
+        plainMetaRows.push(`标签：${pills.plain}`)
+      }
+    }
+  } else if (data.site === 'hackernews') {
+    subtitle = `Hacker News · ${data.badge}`
+    const authorDateMd: string[] = []
+    const authorDatePlain: string[] = []
+    if (safeAuthor) {
+      authorDateMd.push(`**作者**：${escapeMarkdown(safeAuthor)}`)
+      authorDatePlain.push(`作者：${safeAuthor}`)
+    }
+    if (data.publishedAt) {
+      authorDateMd.push(`**时间**：${escapeMarkdown(data.publishedAt)}`)
+      authorDatePlain.push(`时间：${data.publishedAt}`)
+    }
+    if (authorDateMd.length > 0) {
+      mdMetaRows.push(`- ${authorDateMd.join(' ｜ ')}`)
+      plainMetaRows.push(authorDatePlain.join(' | '))
+    }
+    if (data.metrics.length > 0) {
+      mdMetaRows.push(`- **数据**：${data.metrics.map(formatMetricMd).join(' ｜ ')}`)
+      plainMetaRows.push(`数据：${data.metrics.map((m) => `${m.label} ${m.value}`).join(' | ')}`)
+    }
+  } else {
+    // Wikipedia 及其他扩展站点通用布局
+    subtitle = data.badge ? `${data.siteLabel} · ${data.badge}` : data.siteLabel
+    if (safeCategory) {
+      mdMetaRows.push(`- **简述**：${escapeMarkdown(safeCategory)}`)
+      plainMetaRows.push(`简述：${safeCategory}`)
+    }
+    if (safeAuthor) {
+      mdMetaRows.push(`- **作者**：${escapeMarkdown(safeAuthor)}`)
+      plainMetaRows.push(`作者：${safeAuthor}`)
+    }
+    const nonLangMetrics = data.site === 'wikipedia' ? data.metrics.filter((m) => m.label !== '语言') : data.metrics
+    if (nonLangMetrics.length > 0) {
+      mdMetaRows.push(`- ${nonLangMetrics.map(formatMetricMd).join(' ｜ ')}`)
+      plainMetaRows.push(nonLangMetrics.map((m) => `${m.label}：${m.value}`).join(' | '))
+    }
   }
 
   mdLines.push(`*${escapeMarkdown(subtitle)}*`)
   plainLines.push(subtitle)
 
-  // GitHub 仓库把一句话简介放在最前面，紧接核心数据与标签；论文/文章/视频先给结构化元信息再给摘录
-  const quoteFirst = data.site === 'github' && (data.githubMeta?.kind ?? 'repo') === 'repo'
+  // GitHub 仓库、Hugging Face 资源与推文/帖文把正文放在最前面，紧接指标与标签；论文/讨论/百科先给元信息再给摘录
+  const quoteFirst =
+    (data.site === 'github' && (data.githubMeta?.kind ?? 'repo') === 'repo') ||
+    (data.site === 'huggingface' && data.hfMeta?.kind !== 'paper') ||
+    data.site === 'twitter' ||
+    data.site === 'bluesky'
   const appendQuote = () => {
     if (!excerpt) return
     const quoted = excerpt
@@ -306,7 +349,7 @@ export function buildSummaryMessage(params: {
 }
 
 export function buildHelpMessage(config: Config, llmAvailable: boolean): OutgoingMessage {
-  const siteLabels = config.enabled_sites.map((s) => SITE_DISPLAY_NAMES[s] ?? s)
+  const siteLabels = config.enabled_sites.map((s) => getSiteDisplayName(s))
   const sitesMd = siteLabels.length > 0 ? siteLabels.map(formatCodePill).join(' ') : '*未启用*'
   const sitesPlain = siteLabels.length > 0 ? siteLabels.join(' / ') : '未启用'
   const autoText = config.auto_parse_enabled ? '开启' : '关闭'

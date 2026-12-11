@@ -1,12 +1,12 @@
 import { cardIdFromKey } from '../url-safety.js'
-import { parseArxiv } from './arxiv.js'
-import { parseBilibili } from './bilibili.js'
-import { fetchGithubReadme, parseGithub } from './github.js'
-import { parseZhihu } from './zhihu.js'
-import type { ExtractedTarget, ParsedLinkData, ParseRuntimeOptions } from './types.js'
+import { fetchGithubReadme } from './github.js'
+import { fetchHuggingFaceReadme } from './huggingface.js'
+import { getProxyImageHostSuffixes, getSiteDisplayName, getSiteParser, SITE_PARSERS } from './registry.js'
+import type { ExtractedTarget, ParsedLinkData, ParseRuntimeOptions, SiteParserModule } from './types.js'
 
-export { BARE_BV_REGEX_PATTERN, extractTargets, URL_TRIGGER_REGEX_PATTERN } from './extract.js'
-export { fetchGithubReadme }
+export { extractTargets, URL_TRIGGER_REGEX_PATTERN } from './extract.js'
+export { fetchGithubReadme, fetchHuggingFaceReadme }
+export { getProxyImageHostSuffixes, getSiteDisplayName, getSiteParser, SITE_PARSERS }
 export {
   computeRemainingTimeout,
   ParseError,
@@ -14,6 +14,7 @@ export {
   type MetricItem,
   type ParsedLinkData,
   type ParseRuntimeOptions,
+  type SiteParserModule,
 } from './types.js'
 
 export interface ResolvedParsedLink {
@@ -22,21 +23,8 @@ export interface ResolvedParsedLink {
 }
 
 export async function parseTarget(target: ExtractedTarget, options: ParseRuntimeOptions): Promise<ResolvedParsedLink> {
-  let data: ParsedLinkData
-  switch (target.site) {
-    case 'bilibili':
-      data = await parseBilibili(target, options)
-      break
-    case 'github':
-      data = await parseGithub(target, options)
-      break
-    case 'arxiv':
-      data = await parseArxiv(target, options)
-      break
-    case 'zhihu':
-      data = await parseZhihu(target, options)
-      break
-  }
+  const parser = getSiteParser(target.site) as SiteParserModule
+  const data = await parser.parse(target as never, options)
   const id = await cardIdFromKey(data.canonicalKey)
   return { id, data }
 }

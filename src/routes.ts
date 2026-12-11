@@ -1,6 +1,7 @@
 import type { Route } from '@qqbot/sdk'
 import { resolveConfig, type Config } from './config.js'
 import { DEFAULT_USER_AGENT } from './http.js'
+import { getProxyImageHostSuffixes } from './parsers/registry.js'
 import { loadCard } from './store.js'
 import { assertSafePublicUrl, isValidCardId } from './url-safety.js'
 
@@ -17,16 +18,13 @@ const ALLOWED_IMAGE_TYPES = new Set([
   'image/avif',
 ])
 
-/** 封面代理主机白名单（纵深防御：即使降级页 OG 标签含异常图片链接，也不代理任意第三方域） */
-const ALLOWED_PROXY_HOST_SUFFIXES = ['.zhimg.com', '.hdslb.com']
-
 function isRedirect(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308
 }
 
 function isAllowedProxyHost(hostname: string): boolean {
   const host = hostname.replace(/\.+$/, '').toLowerCase()
-  return ALLOWED_PROXY_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
+  return getProxyImageHostSuffixes().some((suffix) => host.endsWith(suffix))
 }
 
 function parseStrictNonNegativeInt(raw: string | null): number | undefined {
@@ -85,7 +83,7 @@ function createBoundedStream(
 }
 
 /**
- * 仅用于代理 D1 中已登记且标记 coverNeedsProxy 的防盗链封面图（如知乎 zhimg.com）：
+ * 仅用于代理 D1 中已登记且标记 coverNeedsProxy 的海外图床封面（如 twimg / ytimg / wikimedia / bsky）：
  * - 按 :id 查库并校验 coverNeedsProxy 与白名单图片域，绝不构成开放代理；
  * - 强制 HTTPS（禁止协议降级）并逐跳校验重定向目标防 SSRF；
  * - 仅放行光栅图 MIME，流式强制字节上限且在流结束时才释放超时器。

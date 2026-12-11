@@ -1,8 +1,25 @@
 import type { JsonSchema } from '@qqbot/sdk'
 
-export type SiteKind = 'bilibili' | 'github' | 'arxiv' | 'zhihu'
+export type SiteKind =
+  | 'github'
+  | 'arxiv'
+  | 'twitter'
+  | 'youtube'
+  | 'huggingface'
+  | 'hackernews'
+  | 'wikipedia'
+  | 'bluesky'
 
-export const ALL_SITES: readonly SiteKind[] = ['bilibili', 'github', 'arxiv', 'zhihu']
+export const ALL_SITES: readonly SiteKind[] = [
+  'github',
+  'arxiv',
+  'twitter',
+  'youtube',
+  'huggingface',
+  'hackernews',
+  'wikipedia',
+  'bluesky',
+]
 
 export type CardLayout = 'image_and_card' | 'markdown_only'
 
@@ -11,9 +28,7 @@ export interface Config {
   auto_parse_enabled: boolean
   /** 开启自动解析与支持解析的站点列表 */
   enabled_sites: SiteKind[]
-  /** 是否自动识别消息中的裸 BV 号（如 BV1xx411c7mD） */
-  parse_bare_bv: boolean
-  /** 是否自动识别消息中的裸 arXiv 编号（如 arXiv:2401.12345） */
+  /** 是否自动识别消息中的裸 arXiv 编号（如 arXiv:2501.12948） */
   parse_bare_arxiv: boolean
   /** 单条消息最多解析几条链接（1–3） */
   max_links_per_message: number
@@ -37,27 +52,18 @@ export interface Config {
   summary_prompt_extra: string
   /** 抓取外部站点接口的超时时间（毫秒） */
   request_timeout_ms: number
-  /** GitHub Personal Access Token（可选，匿名限 60 次/小时，配置后提至 5000 次/小时） */
+  /** GitHub Personal Access Token（可选，未填时直接走网页 SSR + raw README） */
   github_token: string
-  /** B 站 Cookie（可选，遇到边缘 IP 风控时填写） */
-  bilibili_cookie: string
-  /** B 站 API 中转基地址（可选，当 Cloudflare 节点 IP 被 B 站 412 封禁时填写自建反代地址） */
-  bilibili_api_base: string
-  /** 知乎 Cookie（可选，提升知乎问答/专栏抓取成功率） */
-  zhihu_cookie: string
-  /** 知乎预览服务基地址（可选，如自建 fxzhihu 实例 https://fxzhihu.example.com） */
-  zhihu_preview_base: string
 }
 
 export const DEFAULT_CONFIG: Config = {
   auto_parse_enabled: true,
-  enabled_sites: ['bilibili', 'github', 'arxiv', 'zhihu'],
-  parse_bare_bv: true,
+  enabled_sites: ['github', 'arxiv', 'twitter', 'youtube', 'huggingface', 'hackernews', 'wikipedia', 'bluesky'],
   parse_bare_arxiv: true,
   max_links_per_message: 1,
   group_dedupe_seconds: 300,
   card_layout: 'image_and_card',
-  abstract_max_chars: 180,
+  abstract_max_chars: 200,
   ai_summary_enabled: true,
   llm_model: '',
   summary_max_tokens: 1500,
@@ -66,10 +72,6 @@ export const DEFAULT_CONFIG: Config = {
   summary_prompt_extra: '',
   request_timeout_ms: 8000,
   github_token: '',
-  bilibili_cookie: '',
-  bilibili_api_base: '',
-  zhihu_cookie: '',
-  zhihu_preview_base: '',
 }
 
 export const CONFIG_SCHEMA: JsonSchema = {
@@ -87,24 +89,22 @@ export const CONFIG_SCHEMA: JsonSchema = {
       description: '选择要解析的站点；未选中的站点在自动监听和 `/link` 中均会跳过。',
       items: {
         oneOf: [
-          { const: 'bilibili', title: 'B 站（视频 / b23·bili2233 短链 / BV 号）' },
           { const: 'github', title: 'GitHub（仓库 / Issue / PR / Release）' },
-          { const: 'arxiv', title: 'arXiv（论文摘要 / PDF / 编号）' },
-          { const: 'zhihu', title: '知乎（问答 / 专栏）' },
+          { const: 'arxiv', title: 'arXiv（论文 / 裸编号）' },
+          { const: 'twitter', title: 'X / Twitter（推文 / 长文 / 配图）' },
+          { const: 'youtube', title: 'YouTube（视频 / Shorts / 封面）' },
+          { const: 'huggingface', title: 'Hugging Face（模型 / 数据集 / Space / 论文）' },
+          { const: 'hackernews', title: 'Hacker News（讨论帖 / 热评）' },
+          { const: 'wikipedia', title: 'Wikipedia（多语言维基百科词条）' },
+          { const: 'bluesky', title: 'Bluesky（帖文 / 配图）' },
         ],
       },
       default: DEFAULT_CONFIG.enabled_sites,
     },
-    parse_bare_bv: {
-      type: 'boolean',
-      title: '识别裸 BV 号',
-      description: '自动识别消息中直接发送的 B 站视频号（如 `BV1xx411c7mD`），无需完整链接。',
-      default: DEFAULT_CONFIG.parse_bare_bv,
-    },
     parse_bare_arxiv: {
       type: 'boolean',
       title: '识别裸 arXiv 编号',
-      description: '自动识别消息中的 `arXiv:2401.12345` 格式论文编号。',
+      description: '自动识别消息中的 `arXiv:2501.12948` 格式论文编号。',
       default: DEFAULT_CONFIG.parse_bare_arxiv,
     },
     max_links_per_message: {
@@ -202,32 +202,6 @@ export const CONFIG_SCHEMA: JsonSchema = {
       description: '未填写时直接解析 GitHub 网页元信息与 raw README（不触碰易 403 限流的匿名 API）；填入只读 PAT 后改走鉴权 API（5,000 次/小时），可补全主语言、Open Issues 与完整 Issue/PR/Release 正文。',
       default: '',
     },
-    bilibili_cookie: {
-      type: 'string',
-      writeOnly: true,
-      title: 'B 站 Cookie（可选）',
-      description: '仅当 Cloudflare 边缘 IP 遇到 B 站 `-352` / `412` 风控时选填（如 `SESSDATA=...; buvid3=...`）。',
-      default: '',
-    },
-    bilibili_api_base: {
-      type: 'string',
-      title: 'B 站 API 中转地址（可选）',
-      description: 'Cloudflare Workers 机房 IP（AS13335）常被 B 站返回 HTTP 412；可填入自建反代 HTTPS 基地址（如 `https://bili-api.example.com`，需转发 `/x/web-interface/view` 至 `api.bilibili.com`），插件不会向其转发 Cookie。',
-      default: '',
-    },
-    zhihu_cookie: {
-      type: 'string',
-      writeOnly: true,
-      title: '知乎 Cookie（可选）',
-      description: '知乎匿名接口要求登录态（40353），填入浏览器登录后的完整 Cookie（含 `z_c0` / `d_c0`）即可解析问答与专栏。',
-      default: '',
-    },
-    zhihu_preview_base: {
-      type: 'string',
-      title: '知乎预览服务地址（可选）',
-      description: '如不想填写 Cookie，可填入自建的 [fxzhihu](https://github.com/frostming/fxzhihu) 等 OpenGraph 预览服务 HTTPS 基地址（如 `https://fxzhihu.example.com`），插件不会向其发送 Cookie。',
-      default: '',
-    },
   },
 }
 
@@ -260,7 +234,6 @@ export function resolveConfig(raw: Partial<Config> | undefined): Config {
   return {
     auto_parse_enabled: typeof c.auto_parse_enabled === 'boolean' ? c.auto_parse_enabled : DEFAULT_CONFIG.auto_parse_enabled,
     enabled_sites: normalizeSites(c.enabled_sites),
-    parse_bare_bv: typeof c.parse_bare_bv === 'boolean' ? c.parse_bare_bv : DEFAULT_CONFIG.parse_bare_bv,
     parse_bare_arxiv: typeof c.parse_bare_arxiv === 'boolean' ? c.parse_bare_arxiv : DEFAULT_CONFIG.parse_bare_arxiv,
     max_links_per_message: clampInt(c.max_links_per_message, DEFAULT_CONFIG.max_links_per_message, 1, 3),
     group_dedupe_seconds: clampInt(c.group_dedupe_seconds, DEFAULT_CONFIG.group_dedupe_seconds, 0, 86400),
@@ -274,9 +247,5 @@ export function resolveConfig(raw: Partial<Config> | undefined): Config {
     summary_prompt_extra: typeof c.summary_prompt_extra === 'string' ? c.summary_prompt_extra.trim().slice(0, 600) : '',
     request_timeout_ms: clampInt(c.request_timeout_ms, DEFAULT_CONFIG.request_timeout_ms, 3000, 15000),
     github_token: sanitizeHeaderSecret(c.github_token),
-    bilibili_cookie: sanitizeHeaderSecret(c.bilibili_cookie),
-    bilibili_api_base: typeof c.bilibili_api_base === 'string' ? c.bilibili_api_base.trim().replace(/\/+$/, '') : '',
-    zhihu_cookie: sanitizeHeaderSecret(c.zhihu_cookie),
-    zhihu_preview_base: typeof c.zhihu_preview_base === 'string' ? c.zhihu_preview_base.trim().replace(/\/+$/, '') : '',
   }
 }

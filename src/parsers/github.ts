@@ -7,6 +7,7 @@ import {
   type MetricItem,
   type ParsedLinkData,
   type ParseRuntimeOptions,
+  type SiteParserModule,
 } from './types.js'
 
 interface GithubRepoJson {
@@ -585,4 +586,19 @@ export async function fetchGithubReadme(
     // 抓取失败时静默退回仅基于仓库描述总结
   }
   return undefined
+}
+
+export const githubParser: SiteParserModule<'github'> = {
+  site: 'github',
+  displayName: 'GitHub',
+  parse: parseGithub,
+  async fetchExtraContext(data, options) {
+    if (data.githubMeta?.kind !== 'repo') return undefined
+    return fetchGithubReadme(data.githubMeta.owner, data.githubMeta.repo, data.githubMeta.defaultBranch, options)
+  },
+  summaryPrompt(data) {
+    return data.githubMeta?.kind === 'repo'
+      ? '你正在总结一个 GitHub 开源仓库。请用中文分点输出：1) 项目定位（一句话说清解决什么问题）；2) 核心特性与亮点；3) 技术栈与适用场景。'
+      : '你正在总结一条 GitHub Issue / PR / Release。请用中文分点输出：1) 背景或目标；2) 核心内容或改动；3) 当前状态与影响结论。'
+  },
 }

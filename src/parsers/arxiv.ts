@@ -7,6 +7,7 @@ import {
   type MetricItem,
   type ParsedLinkData,
   type ParseRuntimeOptions,
+  type SiteParserModule,
 } from './types.js'
 
 const AUTHOR_CAP = 20
@@ -89,4 +90,13 @@ export async function parseArxiv(
     ...(abstract ? { abstract } : {}),
     ...(summaryParts.length > 0 ? { summaryContext: summaryParts.join('\n\n') } : {}),
   }
+}
+
+export const arxivParser: SiteParserModule<'arxiv'> = {
+  site: 'arxiv',
+  displayName: 'arXiv',
+  parse: parseArxiv,
+  summaryPrompt() {
+    return '你正在总结一篇学术论文（arXiv）。请用中文分点输出：1) 研究问题与背景；2) 核心方法；3) 主要结论或亮点。保留关键专业术语，清晰准确。'
+  },
 }

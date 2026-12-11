@@ -2,60 +2,49 @@ import type { Config, SiteKind } from '../config.js'
 import type { ExtractedTarget } from './types.js'
 
 /**
- * 清单预筛正则 1（大小写不敏感 `/i`）：仅匹配四大站 URL 与裸 arXiv 编号。
+ * 清单预筛正则（大小写不敏感 `/i`）：精准匹配 8 大受支持平台 URL 与裸 arXiv 编号，
+ * 普通聊天与通用网页消息不命中正则、零加载插件。
  */
 export const URL_TRIGGER_REGEX_PATTERN =
-  '(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/(?:[a-z]{2}(?:-[A-Za-z]{2,4})?\\/)?video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|(?:b23\\.tv|bili2233\\.cn|acg\\.tv)\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)'
-
-/**
- * 清单预筛正则 2（大小写敏感，无 `/i`）：严格匹配 Base58 裸 BV 号，
- * 避免 `/i` 破坏 Base58 排除集，也避免误命中其他域名路径里的 `/BV1...`。
- */
-export const BARE_BV_REGEX_PATTERN = '(?<![0-9A-Za-z_/-])BV1[1-9A-HJ-NP-Za-km-z]{9}(?![0-9A-Za-z_-])'
+  '(?:https?:\\/\\/(?:(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|mobile\\.)?(?:x|twitter)\\.com|(?:www\\.)?(?:fxtwitter|vxtwitter|fixupx|fixvx)\\.com)\\/[A-Za-z0-9_]+\\/status\\/\\d+|(?:(?:www\\.|m\\.)?youtube\\.com\\/(?:watch\\?[^\\s]*v=[A-Za-z0-9_-]{11}|(?:shorts|live)\\/[A-Za-z0-9_-]{11})|youtu\\.be\\/[A-Za-z0-9_-]{11})|(?:www\\.)?huggingface\\.co\\/(?:(?:datasets|spaces)\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|papers\\/\\d{4}\\.\\d{4,5}|[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|news\\.ycombinator\\.com\\/item\\?[^\\s]*id=\\d+|[a-z]{2,3}(?:-[a-z]{2,6})?(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/[^\\s#?]+|(?:www\\.)?bsky\\.app\\/profile\\/[^\\s\\/]+\\/post\\/[A-Za-z0-9]+)|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)'
 
 /** GitHub 顶级非仓库路径黑名单 */
 const GITHUB_RESERVED_OWNERS = new Set([
-  'about',
-  'account',
-  'apps',
-  'blog',
-  'codespaces',
-  'collections',
-  'contact',
-  'customer-stories',
-  'enterprise',
-  'events',
-  'explore',
-  'features',
-  'gist',
-  'issues',
-  'join',
-  'login',
-  'logout',
-  'marketplace',
-  'new',
-  'notifications',
-  'organizations',
-  'orgs',
-  'packages',
-  'pricing',
-  'pulls',
-  'readme',
-  'search',
-  'security',
-  'sessions',
-  'settings',
-  'signup',
-  'site',
-  'sponsors',
-  'team',
-  'topics',
-  'trending',
-  'users',
+  'about', 'account', 'apps', 'blog', 'codespaces', 'collections', 'contact',
+  'customer-stories', 'enterprise', 'events', 'explore', 'features', 'gist',
+  'issues', 'join', 'login', 'logout', 'marketplace', 'new', 'notifications',
+  'organizations', 'orgs', 'packages', 'pricing', 'pulls', 'readme', 'search',
+  'security', 'sessions', 'settings', 'signup', 'site', 'sponsors', 'team',
+  'topics', 'trending', 'users',
 ])
+
+/** Hugging Face 顶级非模型路径黑名单 */
+const HF_RESERVED_OWNERS = new Set([
+  'blog', 'chat', 'collections', 'datasets', 'docs', 'enterprise', 'inference',
+  'join', 'login', 'logout', 'models', 'new', 'organizations', 'papers',
+  'posts', 'pricing', 'search', 'settings', 'spaces', 'tasks', 'welcome',
+])
+
+const TWITTER_HOSTS = new Set([
+  'x.com', 'www.x.com', 'mobile.x.com',
+  'twitter.com', 'www.twitter.com', 'mobile.twitter.com',
+  'fxtwitter.com', 'www.fxtwitter.com',
+  'vxtwitter.com', 'www.vxtwitter.com',
+  'fixupx.com', 'www.fixupx.com',
+  'fixvx.com', 'www.fixvx.com',
+])
+
+const WIKI_SKIP_PREFIXES = [
+  'special:', 'file:', 'category:', 'talk:', 'user:', 'user_talk:',
+  'wikipedia:', 'help:', 'template:', 'portal:', 'module:', 'draft:',
+  '特殊:', '文件:', '分类:', '讨论:', '用户:', '维基百科:', '帮助:', '模板:',
+]
 
 const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/
 const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]{1,100}$/
+const HF_SEG_RE = /^[A-Za-z0-9_.-]{1,100}$/
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/
+const WIKI_HOST_RE = /^([a-z]{2,3}(?:-[a-z]{2,6})?)(?:\.m)?\.wikipedia\.org$/
 
 function stripTrailingPunctuation(raw: string): string {
   let out = raw.trim()
@@ -107,46 +96,7 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
   const host = parsed.hostname.toLowerCase()
   const path = parsed.pathname
 
-  // 1. B 站视频与短链（含带语言前缀路径 /zh-Hans/video/... 及 b23.tv / bili2233.cn / acg.tv 短链）
-  if (host === 'bilibili.com' || host === 'www.bilibili.com' || host === 'm.bilibili.com') {
-    const bvMatch = /^(?:\/[a-z]{2}(?:-[A-Za-z]{2,4})?)?\/video\/(BV[0-9A-Za-z]{10})(?:\/|$)/i.exec(path)
-    if (bvMatch) {
-      const bvid = `BV${bvMatch[1]!.slice(2)}`
-      return {
-        site: 'bilibili',
-        kind: 'video',
-        bvid,
-        rawUrl: `https://www.bilibili.com/video/${bvid}`,
-        dedupeKey: `bilibili:${bvid}`,
-      }
-    }
-    const avMatch = /^(?:\/[a-z]{2}(?:-[A-Za-z]{2,4})?)?\/video\/av(\d+)(?:\/|$)/i.exec(path)
-    if (avMatch) {
-      const aid = avMatch[1]!
-      return {
-        site: 'bilibili',
-        kind: 'video',
-        aid,
-        rawUrl: `https://www.bilibili.com/video/av${aid}`,
-        dedupeKey: `bilibili:av${aid}`,
-      }
-    }
-    return null
-  }
-  if (host === 'b23.tv' || host === 'bili2233.cn' || host === 'acg.tv') {
-    const shortMatch = /^\/([0-9A-Za-z_-]{4,32})(?:\/|$)/.exec(path)
-    if (shortMatch) {
-      return {
-        site: 'bilibili',
-        kind: 'short',
-        rawUrl: `https://${host}/${shortMatch[1]!}`,
-        dedupeKey: `bilibili:short:${host}:${shortMatch[1]!}`,
-      }
-    }
-    return null
-  }
-
-  // 2. GitHub（仓库 / Issue / PR / Release）
+  // 1. GitHub（仓库 / Issue / PR / Release）
   if (host === 'github.com' || host === 'www.github.com') {
     const segs = path.split('/').filter(Boolean)
     if (segs.length < 2) return null
@@ -187,7 +137,6 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
         dedupeKey: `github:${ownerLower}/${repoLower}@${tag}`,
       }
     }
-
     if (segs.length === 2 || segs[2] === 'tree' || segs[2] === 'blob' || segs[2] === 'releases' || segs[2] === 'wiki') {
       return {
         site: 'github',
@@ -201,7 +150,7 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
     return null
   }
 
-  // 3. arXiv
+  // 2. arXiv
   if (host === 'arxiv.org' || host === 'www.arxiv.org') {
     const m = /^\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Za-z-]+)?\/\d{7}(?:v\d+)?)(?:\.pdf)?(?:\/|$)/i.exec(
       path,
@@ -219,50 +168,176 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
     return null
   }
 
-  // 4. 知乎（回答 / 问题 / 专栏文章）
-  if (host === 'zhihu.com' || host === 'www.zhihu.com' || host === 'm.zhihu.com') {
-    const ans = /^\/question\/(\d+)\/answer\/(\d+)(?:\/|$)/.exec(path)
-    if (ans) {
+  // 3. X / Twitter
+  if (TWITTER_HOSTS.has(host)) {
+    const m = /^\/([A-Za-z0-9_]{1,32})\/status\/(\d{1,25})(?:\/|$)/i.exec(path)
+    if (m) {
+      const user = m[1]!
+      const tweetId = m[2]!
       return {
-        site: 'zhihu',
-        kind: 'answer',
-        questionId: ans[1]!,
-        answerId: ans[2]!,
-        rawUrl: `https://www.zhihu.com/question/${ans[1]!}/answer/${ans[2]!}`,
-        dedupeKey: `zhihu:answer:${ans[2]!}`,
+        site: 'twitter',
+        kind: 'tweet',
+        user,
+        tweetId,
+        rawUrl: `https://x.com/${user}/status/${tweetId}`,
+        dedupeKey: `twitter:${tweetId}`,
       }
     }
-    const q = /^\/question\/(\d+)(?:\/|$)/.exec(path)
-    if (q) {
+    const webM = /^\/i\/(?:web\/)?status\/(\d{1,25})(?:\/|$)/i.exec(path)
+    if (webM) {
+      const tweetId = webM[1]!
       return {
-        site: 'zhihu',
-        kind: 'question',
-        questionId: q[1]!,
-        rawUrl: `https://www.zhihu.com/question/${q[1]!}`,
-        dedupeKey: `zhihu:question:${q[1]!}`,
-      }
-    }
-    const p = /^\/p\/(\d+)(?:\/|$)/.exec(path)
-    if (p) {
-      return {
-        site: 'zhihu',
-        kind: 'article',
-        articleId: p[1]!,
-        rawUrl: `https://zhuanlan.zhihu.com/p/${p[1]!}`,
-        dedupeKey: `zhihu:article:${p[1]!}`,
+        site: 'twitter',
+        kind: 'tweet',
+        user: 'i',
+        tweetId,
+        rawUrl: `https://x.com/i/status/${tweetId}`,
+        dedupeKey: `twitter:${tweetId}`,
       }
     }
     return null
   }
-  if (host === 'zhuanlan.zhihu.com') {
-    const p = /^\/p\/(\d+)(?:\/|$)/.exec(path)
-    if (p) {
+
+  // 4. YouTube
+  if (host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com') {
+    if (path === '/watch') {
+      const v = parsed.searchParams.get('v') ?? ''
+      if (YOUTUBE_ID_RE.test(v)) {
+        return {
+          site: 'youtube',
+          kind: 'video',
+          videoId: v,
+          rawUrl: `https://www.youtube.com/watch?v=${v}`,
+          dedupeKey: `youtube:${v}`,
+        }
+      }
+      return null
+    }
+    const subM = /^\/(shorts|live)\/([A-Za-z0-9_-]{11})(?:\/|$)/.exec(path)
+    if (subM) {
+      const kind = subM[1] === 'shorts' ? 'short' : 'live'
+      const videoId = subM[2]!
       return {
-        site: 'zhihu',
-        kind: 'article',
-        articleId: p[1]!,
-        rawUrl: `https://zhuanlan.zhihu.com/p/${p[1]!}`,
-        dedupeKey: `zhihu:article:${p[1]!}`,
+        site: 'youtube',
+        kind,
+        videoId,
+        rawUrl: kind === 'short' ? `https://www.youtube.com/shorts/${videoId}` : `https://www.youtube.com/watch?v=${videoId}`,
+        dedupeKey: `youtube:${videoId}`,
+      }
+    }
+    return null
+  }
+  if (host === 'youtu.be') {
+    const m = /^\/([A-Za-z0-9_-]{11})(?:\/|$)/.exec(path)
+    if (m) {
+      const videoId = m[1]!
+      return {
+        site: 'youtube',
+        kind: 'video',
+        videoId,
+        rawUrl: `https://www.youtube.com/watch?v=${videoId}`,
+        dedupeKey: `youtube:${videoId}`,
+      }
+    }
+    return null
+  }
+
+  // 5. Hugging Face（Model / Dataset / Space / Paper）
+  if (host === 'huggingface.co' || host === 'www.huggingface.co') {
+    const segs = path.split('/').filter(Boolean)
+    if (segs[0] === 'papers' && segs[1] && /^\d{4}\.\d{4,5}$/.test(segs[1])) {
+      const paperId = segs[1]
+      return {
+        site: 'huggingface',
+        kind: 'paper',
+        paperId,
+        rawUrl: `https://huggingface.co/papers/${paperId}`,
+        dedupeKey: `hf:paper:${paperId}`,
+      }
+    }
+    if ((segs[0] === 'datasets' || segs[0] === 'spaces') && segs.length >= 3) {
+      const kind = segs[0] === 'datasets' ? 'dataset' : 'space'
+      const owner = segs[1]!
+      const repo = segs[2]!
+      if (!HF_SEG_RE.test(owner) || !HF_SEG_RE.test(repo)) return null
+      return {
+        site: 'huggingface',
+        kind,
+        owner,
+        repo,
+        rawUrl: `https://huggingface.co/${segs[0]}/${owner}/${repo}`,
+        dedupeKey: `hf:${kind}:${owner.toLowerCase()}/${repo.toLowerCase()}`,
+      }
+    }
+    if (segs.length >= 2) {
+      const owner = segs[0]!
+      const repo = segs[1]!
+      if (HF_RESERVED_OWNERS.has(owner.toLowerCase())) return null
+      if (!HF_SEG_RE.test(owner) || !HF_SEG_RE.test(repo)) return null
+      // 避免命中模型子设置页等，允许主页、/tree/*、/blob/*
+      if (segs.length === 2 || segs[2] === 'tree' || segs[2] === 'blob') {
+        return {
+          site: 'huggingface',
+          kind: 'model',
+          owner,
+          repo,
+          rawUrl: `https://huggingface.co/${owner}/${repo}`,
+          dedupeKey: `hf:model:${owner.toLowerCase()}/${repo.toLowerCase()}`,
+        }
+      }
+    }
+    return null
+  }
+
+  // 6. Hacker News
+  if (host === 'news.ycombinator.com' && path === '/item') {
+    const id = parsed.searchParams.get('id') ?? ''
+    if (/^\d{1,12}$/.test(id)) {
+      return {
+        site: 'hackernews',
+        kind: 'item',
+        itemId: id,
+        rawUrl: `https://news.ycombinator.com/item?id=${id}`,
+        dedupeKey: `hackernews:${id}`,
+      }
+    }
+    return null
+  }
+
+  // 7. Wikipedia
+  const wikiHostMatch = WIKI_HOST_RE.exec(host)
+  if (wikiHostMatch && path.startsWith('/wiki/')) {
+    const lang = wikiHostMatch[1]!
+    const rawTitle = path.slice('/wiki/'.length)
+    if (!rawTitle || rawTitle.includes('/')) return null
+    const decodedTitle = safeDecodeSegment(rawTitle).trim()
+    if (!decodedTitle) return null
+    const lowerTitle = decodedTitle.toLowerCase()
+    if (WIKI_SKIP_PREFIXES.some((prefix) => lowerTitle.startsWith(prefix))) return null
+    return {
+      site: 'wikipedia',
+      kind: 'article',
+      lang,
+      title: decodedTitle,
+      rawUrl: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(decodedTitle)}`,
+      dedupeKey: `wikipedia:${lang}:${lowerTitle.replace(/_/g, ' ')}`,
+    }
+  }
+
+  // 8. Bluesky
+  if (host === 'bsky.app' || host === 'www.bsky.app') {
+    const m = /^\/profile\/([^/]+)\/post\/([A-Za-z0-9]{4,32})(?:\/|$)/.exec(path)
+    if (m) {
+      const actor = safeDecodeSegment(m[1]!).trim()
+      const rkey = m[2]!
+      if (!actor || !/^(?:did:[a-z]+:[A-Za-z0-9._:%-]+|[A-Za-z0-9.-]+\.[A-Za-z]{2,})$/.test(actor)) return null
+      return {
+        site: 'bluesky',
+        kind: 'post',
+        actor,
+        rkey,
+        rawUrl: `https://bsky.app/profile/${encodeURIComponent(actor)}/post/${rkey}`,
+        dedupeKey: `bluesky:${actor.toLowerCase()}:${rkey}`,
       }
     }
     return null
@@ -271,62 +346,44 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
   return null
 }
 
-interface PositionedTarget {
+export interface ExtractOptions {
+  /** 覆盖最大提取条数（例如 `/link sum` 仅取 1 条） */
+  limit?: number
+  /** 为 true 时忽略 `config.enabled_sites`（用于显式诊断） */
+  ignoreEnabledSites?: boolean
+}
+
+interface PositionedMatch {
   index: number
   target: ExtractedTarget
 }
 
 /**
- * 从消息文本中按出现顺序提取受支持的链接目标，去重并按站点开关与条数上限截断。
+ * 从任意消息正文中提取受支持的 8 大站点链接与裸 arXiv 编号，按原文出现顺序去重并截断至上限。
  */
-export function extractTargets(
-  text: string,
-  config: Pick<Config, 'enabled_sites' | 'parse_bare_bv' | 'parse_bare_arxiv' | 'max_links_per_message'>,
-  options: { limit?: number; ignoreSiteToggle?: boolean } = {},
-): ExtractedTarget[] {
+export function extractTargets(text: string, config: Config, options: ExtractOptions = {}): ExtractedTarget[] {
   if (!text) return []
   const enabled = new Set<SiteKind>(config.enabled_sites)
-  const allowSite = (site: SiteKind) => Boolean(options.ignoreSiteToggle) || enabled.has(site)
   const limit = Math.max(1, options.limit ?? config.max_links_per_message)
-
-  const found: PositionedTarget[] = []
+  const found: PositionedMatch[] = []
   const urlSpans: Array<[number, number]> = []
 
-  // 1) 扫描完整 URL（在空白、常见定界符、全角中文标点与汉字处自然截断，兼容中文群聊无空格粘贴习惯）
-  const urlRe = /https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi
+  // Wikipedia 路径允许中文/Unicode 词条名与括号；其余 ASCII 平台 URL 遇中文或全角标点即终止，兼容无空格粘贴
+  const urlRe =
+    /https?:\/\/(?:[a-z]{2,3}(?:-[a-z]{2,6})?(?:\.m)?\.wikipedia\.org\/wiki\/[^\s<>()[\]{}"'，。；：！？、（）【】《》「」『』]+(?:\([^\s<>()[\]{}"'，。；：！？、（）【】《》「」『』]*\))?|[^\s<>()[\]{}"'\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+(?:\([^\s<>()[\]{}"'\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]*\))?)/gi
   let m: RegExpExecArray | null
   while ((m = urlRe.exec(text)) !== null) {
-    const raw = m[0]
-    urlSpans.push([m.index, m.index + raw.length])
-    const target = parseUrlTarget(raw)
-    if (target && allowSite(target.site)) {
+    urlSpans.push([m.index, m.index + m[0].length])
+    const target = parseUrlTarget(m[0])
+    if (target && (options.ignoreEnabledSites || enabled.has(target.site))) {
       found.push({ index: m.index, target })
     }
   }
 
   const insideUrl = (pos: number) => urlSpans.some(([start, end]) => pos >= start && pos < end)
 
-  // 2) 扫描裸 BV 号（仅 Base58 字符集，降低随机串误判）
-  if (config.parse_bare_bv && allowSite('bilibili')) {
-    const bvRe = new RegExp(BARE_BV_REGEX_PATTERN, 'g')
-    while ((m = bvRe.exec(text)) !== null) {
-      if (insideUrl(m.index)) continue
-      const bvid = m[0]
-      found.push({
-        index: m.index,
-        target: {
-          site: 'bilibili',
-          kind: 'video',
-          bvid,
-          rawUrl: `https://www.bilibili.com/video/${bvid}`,
-          dedupeKey: `bilibili:${bvid}`,
-        },
-      })
-    }
-  }
-
-  // 3) 扫描裸 arXiv 编号（兼容新编号 arXiv:2401.12345 与旧编号 arXiv:hep-th/9901001）
-  if (config.parse_bare_arxiv && allowSite('arxiv')) {
+  // 裸 arXiv 编号（如 arXiv:2501.12948v2 或 arXiv:hep-th/9901001）
+  if (config.parse_bare_arxiv && (options.ignoreEnabledSites || enabled.has('arxiv'))) {
     const arxivRe = /\barXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Za-z-]+)?\/\d{7}(?:v\d+)?)\b/gi
     while ((m = arxivRe.exec(text)) !== null) {
       if (insideUrl(m.index)) continue
@@ -347,12 +404,12 @@ export function extractTargets(
   found.sort((a, b) => a.index - b.index)
 
   const seen = new Set<string>()
-  const result: ExtractedTarget[] = []
+  const out: ExtractedTarget[] = []
   for (const item of found) {
     if (seen.has(item.target.dedupeKey)) continue
     seen.add(item.target.dedupeKey)
-    result.push(item.target)
-    if (result.length >= limit) break
+    out.push(item.target)
+    if (out.length >= limit) break
   }
-  return result
+  return out
 }

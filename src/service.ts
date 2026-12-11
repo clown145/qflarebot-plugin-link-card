@@ -46,15 +46,12 @@ export function createLinkCardService(
     const baseTtlMs = config.cache_ttl_hours * 3_600_000
     const fetchImpl = options.fetchImpl ?? defaultFetch
 
-    // 除 b23 短链外，提取出的 dedupeKey 与规范化 canonicalKey 一致，先查 D1 缓存可做到 0 上游请求、0 D1 写入
-    let prelimId: string | undefined
-    if (target.site !== 'bilibili' || target.kind !== 'short') {
-      prelimId = await cardIdFromKey(target.dedupeKey)
-      if (!options.forceRefresh) {
-        const hit = await loadCard(ctx.db, prelimId, now)
-        if (hit) {
-          return { card: hit, cached: true }
-        }
+    // 提取出的 dedupeKey 与规范化 canonicalKey 一致，先查 D1 缓存可做到 0 上游请求、0 D1 写入
+    const prelimId = await cardIdFromKey(target.dedupeKey)
+    if (!options.forceRefresh) {
+      const hit = await loadCard(ctx.db, prelimId, now)
+      if (hit) {
+        return { card: hit, cached: true }
       }
     }
 
@@ -86,7 +83,7 @@ export function createLinkCardService(
       return {
         ok: false,
         errorCode: 'unsupported',
-        error: '未识别到受支持的链接（当前支持 B 站、GitHub、arXiv、知乎，或对应站点已在面板禁用）。',
+        error: '未识别到受支持的链接（当前支持 GitHub、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky，或对应站点已在面板禁用）。',
       }
     }
     try {

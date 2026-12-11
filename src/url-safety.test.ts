@@ -119,12 +119,8 @@ describe('url-safety, SSRF, and header credential protection', () => {
   it('sanitizes CRLF from config secrets and scrubs QQ external URLs, prompt injection tags, and unclosed fences', () => {
     const cfg = resolveConfig({
       github_token: 'ghp_abc\r\nX-Injected: 1',
-      bilibili_cookie: 'SESSDATA=1;\n buvid3=2',
-      zhihu_cookie: 'z_c0=3\r\n',
     })
     expect(cfg.github_token).toBe('ghp_abc X-Injected: 1')
-    expect(cfg.bilibili_cookie).toBe('SESSDATA=1; buvid3=2')
-    expect(cfg.zhihu_cookie).toBe('z_c0=3')
 
     const dirty = [
       '看图 ![封面](https://img.example.com/a.png) 与 [维基](https://en.wikipedia.org/wiki/Foo_(bar))',

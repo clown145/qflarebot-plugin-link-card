@@ -12,7 +12,7 @@ import {
   type LLMResolvedModel,
   type LLMService,
 } from './llm-contract.js'
-import { fetchGithubReadme, type ParsedLinkData } from './parsers/index.js'
+import { getSiteParser, type ParsedLinkData } from './parsers/index.js'
 import {
   acquireSummaryLock,
   isCooldownActive,
@@ -83,16 +83,7 @@ async function resolveTargetModel(llm: LLMService, alias: string): Promise<LLMRe
 }
 
 function buildSystemPrompt(data: ParsedLinkData, extraPrompt: string): string {
-  const siteRule =
-    data.site === 'arxiv'
-      ? '你正在总结一篇学术论文（arXiv）。请用中文分点输出：1) 研究问题与背景；2) 核心方法；3) 主要结论或亮点。保留关键专业术语，清晰准确。'
-      : data.site === 'github'
-        ? data.githubMeta?.kind === 'repo'
-          ? '你正在总结一个 GitHub 开源仓库。请用中文分点输出：1) 项目定位（一句话说清解决什么问题）；2) 核心特性与亮点；3) 技术栈与适用场景。'
-          : '你正在总结一条 GitHub Issue / PR / Release。请用中文分点输出：1) 背景或目标；2) 核心内容或改动；3) 当前状态与影响结论。'
-        : data.site === 'bilibili'
-          ? '你正在总结一个 B 站视频的文本信息（标题、UP主、简介、分P）。请用中文分点提炼视频核心主题与看点；只能依据提供的文本，绝不编造未给出的视频画面细节，若简介信息较少请如实说明。'
-          : '你正在总结一篇知乎回答、问题或专栏文章。请用中文分点提炼：1) 核心观点；2) 主要论据或要点；3) 一句话结论。'
+  const siteRule = getSiteParser(data.site).summaryPrompt(data)
 
   const rules = [
     siteRule,
@@ -230,25 +221,16 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
 
   let lockHeld = true
   try {
-    // 4) 按需补抓更丰富语料（如 GitHub 仓库 README.md），不在发卡片阶段做，节省常规流量与延迟
+    // 4) 按需补抓更丰富语料（如 GitHub / HuggingFace README.md），不在发卡片阶段做，节省常规流量与延迟
     let extraContext: string | undefined
-    if (
-      card.data.site === 'github' &&
-      card.data.githubMeta?.kind === 'repo' &&
-      !card.data.summaryContext &&
-      deadline - Date.now() > 8_000
-    ) {
-      extraContext = await fetchGithubReadme(
-        card.data.githubMeta.owner,
-        card.data.githubMeta.repo,
-        card.data.githubMeta.defaultBranch,
-        {
-          config,
-          deadline: Math.min(deadline - 6_000, Date.now() + 4_000),
-          ...(options.signal ? { signal: options.signal } : {}),
-          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-        },
-      )
+    const siteParser = getSiteParser(card.data.site)
+    if (siteParser.fetchExtraContext && !card.data.summaryContext && deadline - Date.now() > 8_000) {
+      extraContext = await siteParser.fetchExtraContext(card.data, {
+        config,
+        deadline: Math.min(deadline - 6_000, Date.now() + 4_000),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      })
     }
 
     const messages: LLMChatMessage[] = [

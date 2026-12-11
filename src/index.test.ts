@@ -375,35 +375,61 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(typeof limitedDelivered[0]).toBe('string')
   })
 
-  it('does not double-run when one message matches both URL regex and bare BV regex', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+  it('lazily fetches Hugging Face README only on AI summary button click', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input)
-      if (url.includes('api.bilibili.com')) {
-        return Response.json({ code: 0, data: { bvid: 'BV1GJ411x7h7', title: 'B站视频', stat: { view: 100 } } })
+      if (url === 'https://huggingface.co/api/models/Qwen/Qwen2.5-7B-Instruct') {
+        return Response.json({
+          id: 'Qwen/Qwen2.5-7B-Instruct',
+          author: 'Qwen',
+          pipeline_tag: 'text-generation',
+          downloads: 5000000,
+          likes: 1600,
+          tags: ['transformers', 'license:apache-2.0'],
+        })
       }
-      return Response.json({ full_name: 'a/b', description: 'GH repo', owner: { login: 'a' } })
+      if (url === 'https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/README.md') {
+        return new Response('---\nlicense: apache-2.0\n---\n# Qwen2.5\nHigh quality open model.', { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    })
+    const chatSpy = vi.fn<LLMService['chat']>(async (req) => {
+      expect(req.messages[1]?.content).toContain('High quality open model')
+      return { text: '- Qwen2.5 开源模型总结', alias: 'fast', provider: 'openai', model: 'gpt-4o-mini', latency_ms: 90 }
     })
     const ctx = createMockContext<Config>(plugin, {
       db: createMemoryD1(),
-      config: { ...DEFAULT_CONFIG, max_links_per_message: 1, card_layout: 'markdown_only', github_token: 'ghp_test' },
+      services: { llm: { chat: chatSpy } },
+      config: { ...DEFAULT_CONFIG, card_layout: 'markdown_only', summary_cooldown_seconds: 0 },
     })
     await initStore(ctx.db)
 
-    const s = await runAllMatchingRegex('https://github.com/a/b 和 BV1GJ411x7h7', ctx)
+    const s = await runAllMatchingRegex('推荐模型 https://huggingface.co/Qwen/Qwen2.5-7B-Instruct', ctx)
     expect(s!.replies).toHaveLength(1)
-    expect(getMarkdown(s!.replies[0])).toContain('### a/b')
-    expect(getMarkdown(s!.replies[0])).toContain('*GitHub 仓库*')
+    expect(getMarkdown(s!.replies[0])).toContain('### Qwen/Qwen2.5-7B-Instruct')
+    expect(getMarkdown(s!.replies[0])).toContain('*Hugging Face 模型*')
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(chatSpy).toHaveBeenCalledTimes(0)
+
+    const cardId = findButton(s!.replies[0], SUMMARY_BUTTON_ID)!.action.data!
+    const b = await runButton(plugin, SUMMARY_BUTTON_ID, cardId, { ctx })
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(chatSpy).toHaveBeenCalledTimes(1)
+    expect(getMarkdown(b.session.replies[0])).toContain('Qwen2.5 开源模型总结')
   })
 
-  it('hides AI button without llm service, merges guild cover+text, and skips unproxied Zhihu cover without publicUrl', async () => {
+  it('hides AI button without llm service, merges guild cover+text, and skips proxied Twitter cover without publicUrl', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      if (String(input).includes('zhihu.com')) {
+      if (String(input).includes('api.fxtwitter.com')) {
         return Response.json({
-          question: { title: '无公开域名测试' },
-          author: { name: '答主' },
-          voteup_count: 12,
-          excerpt: '摘要',
-          thumbnail: 'https://picx.zhimg.com/v2-abc.jpg',
+          code: 200,
+          tweet: {
+            id: '20',
+            text: 'just setting up my twttr',
+            author: { name: 'jack', screen_name: 'jack' },
+            likes: 100,
+            media: { photos: [{ url: 'https://pbs.twimg.com/media/demo.jpg' }] },
+          },
         })
       }
       return Response.json({ full_name: 'g/repo', description: 'Guild test', owner: { login: 'g' } })
@@ -415,10 +441,10 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     }) // 无 llm，无 publicUrl
     await initStore(ctx.db)
 
-    // 知乎有防盗链封面但无 publicUrl → 跳过封面只发 1 条卡片，且无 AI 按钮
-    const sZh = await runCommand(plugin, 'link', 'https://www.zhihu.com/question/1/answer/2', { ctx })
-    expect(sZh.replies).toHaveLength(1)
-    expect(findButton(sZh.replies[0], SUMMARY_BUTTON_ID)).toBeUndefined()
+    // 推文配图需经 Worker 代理但未配置 publicUrl → 跳过封面只发 1 条卡片，且无 AI 按钮
+    const sTw = await runCommand(plugin, 'link', 'https://x.com/jack/status/20', { ctx })
+    expect(sTw.replies).toHaveLength(1)
+    expect(findButton(sTw.replies[0], SUMMARY_BUTTON_ID)).toBeUndefined()
 
     // 频道场景合并封面与文本为单条消息
     const sGuild = await runCommand(plugin, 'link', 'https://github.com/g/repo', {
@@ -560,45 +586,55 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
   it('hardens /img/:id cover proxy against non-proxy cards, SVG, chunked oversize streams, and foreign hosts', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input)
-      if (url.includes('zhihu.com/api/v4/answers/999')) {
+      if (url === 'https://api.fxtwitter.com/u/status/999') {
         return Response.json({
-          question: { title: '知乎代理正常' },
-          author: { name: '答主' },
-          voteup_count: 500,
-          excerpt: '测试摘要',
-          thumbnail: 'https://picx.zhimg.com/v2-cover.png',
+          code: 200,
+          tweet: {
+            id: '999',
+            text: '推文代理正常',
+            author: { name: 'u', screen_name: 'u' },
+            media: { photos: [{ url: 'https://pbs.twimg.com/media/cover.png' }] },
+          },
         })
       }
-      if (url.includes('zhihu.com/api/v4/answers/998')) {
+      if (url === 'https://api.fxtwitter.com/u/status/998') {
         return Response.json({
-          question: { title: '知乎代理SVG' },
-          author: { name: '答主' },
-          thumbnail: 'https://picx.zhimg.com/v2-evil.svg',
+          code: 200,
+          tweet: {
+            id: '998',
+            text: '推文代理SVG',
+            author: { name: 'u', screen_name: 'u' },
+            media: { photos: [{ url: 'https://pbs.twimg.com/media/evil.svg' }] },
+          },
         })
       }
-      if (url.includes('zhihu.com/api/v4/answers/997')) {
+      if (url === 'https://api.fxtwitter.com/u/status/997') {
         return Response.json({
-          question: { title: '知乎代理超大流' },
-          author: { name: '答主' },
-          thumbnail: 'https://picx.zhimg.com/v2-huge.png',
+          code: 200,
+          tweet: {
+            id: '997',
+            text: '推文代理超大流',
+            author: { name: 'u', screen_name: 'u' },
+            media: { photos: [{ url: 'https://pbs.twimg.com/media/huge.png' }] },
+          },
         })
       }
       if (url.includes('api.github.com/repos/a/b')) {
         return Response.json({ full_name: 'a/b', description: 'Non-proxy cover', owner: { login: 'a' } })
       }
-      if (url === 'https://picx.zhimg.com/v2-cover.png') {
+      if (url === 'https://pbs.twimg.com/media/cover.png') {
         return new Response(new Uint8Array([137, 80, 78, 71]), {
           status: 200,
           headers: { 'content-type': 'image/png', 'content-length': '4' },
         })
       }
-      if (url === 'https://picx.zhimg.com/v2-evil.svg') {
+      if (url === 'https://pbs.twimg.com/media/evil.svg') {
         return new Response('<svg><script>alert(1)</script></svg>', {
           status: 200,
           headers: { 'content-type': 'image/svg+xml' },
         })
       }
-      if (url === 'https://picx.zhimg.com/v2-huge.png') {
+      if (url === 'https://pbs.twimg.com/media/huge.png') {
         // 无 Content-Length 的 chunked 流式超大响应
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
@@ -619,8 +655,8 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     })
     await initStore(ctx.db)
 
-    // 1) 正常知乎封面走 /img/:id 返回 200
-    const sOk = await runCommand(plugin, 'link', 'https://www.zhihu.com/question/1/answer/999', { ctx })
+    // 1) 正常推文配图走 /img/:id 返回 200
+    const sOk = await runCommand(plugin, 'link', 'https://x.com/u/status/999', { ctx })
     const okId = (sOk.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
     const route = createRoutes(fetchSpy as unknown as typeof fetch, 1000)[0]!
 
@@ -636,13 +672,13 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(ghRes.status).toBe(404)
 
     // 3) 拒绝 image/svg+xml（415）
-    const sSvg = await runCommand(plugin, 'link', 'https://www.zhihu.com/question/1/answer/998', { ctx })
+    const sSvg = await runCommand(plugin, 'link', 'https://x.com/u/status/998', { ctx })
     const svgId = (sSvg.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
     const svgRes = await route.handler({ ctx, request: new Request('https://bot.example.com'), params: { id: svgId }, authenticated: false })
     expect(svgRes.status).toBe(415)
 
     // 4) chunked 超大流在读取时被截断报错（上限 1000 字节）
-    const sHuge = await runCommand(plugin, 'link', 'https://www.zhihu.com/question/1/answer/997', { ctx })
+    const sHuge = await runCommand(plugin, 'link', 'https://x.com/u/status/997', { ctx })
     const hugeId = (sHuge.replies[0] as { image: { url: string } }).image.url.split('/').pop()!
     const hugeRes = await route.handler({ ctx, request: new Request('https://bot.example.com'), params: { id: hugeId }, authenticated: false })
     expect(hugeRes.status).toBe(200)
@@ -652,7 +688,7 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
   it('uses short TTL for degraded cards, maps UnsafeUrlError non-retryable, and purges expired rows via cron', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input)
-      if (url === 'https://b23.tv/ssrf1') {
+      if (url.includes('api.fxtwitter.com/ssrf/status/1')) {
         return new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } })
       }
       if (url.includes('api.github.com')) return new Response('rate limit', { status: 403 })
@@ -677,7 +713,7 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(stored!.expiresAt - stored!.updatedAt).toBeLessThanOrEqual(15 * 60_000 + 5_000)
 
     // 验证 UnsafeUrlError 在 tools.parse.mapOutput 中被映射为 unsafe_url 且不可重试
-    const unsafeOut = await svc.parseForTool('https://b23.tv/ssrf1')
+    const unsafeOut = await svc.parseForTool('https://x.com/ssrf/status/1')
     expect(unsafeOut.ok).toBe(false)
     expect(unsafeOut.errorCode).toBe('unsafe_url')
     const mapped = plugin.tools!.parse!.mapOutput!(unsafeOut)

@@ -3,7 +3,7 @@ import type { PluginContext, Session } from '@qqbot/sdk'
 import { buildHelpMessage, createReplyBudget, deliverCard, replySmart, SUMMARY_BUTTON_ID } from './card.js'
 import { CONFIG_SCHEMA, DEFAULT_CONFIG, resolveConfig, type Config } from './config.js'
 import { getOptionalLLM } from './llm-contract.js'
-import { BARE_BV_REGEX_PATTERN, extractTargets, ParseError, URL_TRIGGER_REGEX_PATTERN } from './parsers/index.js'
+import { extractTargets, ParseError, URL_TRIGGER_REGEX_PATTERN } from './parsers/index.js'
 import { createRoutes } from './routes.js'
 import { createLinkCardService, type LinkCardService, type ToolParseOutput } from './service.js'
 import { initStore, isCooldownActive, purgeExpiredRecords, setCooldown } from './store.js'
@@ -19,9 +19,9 @@ export { SUMMARY_BUTTON_ID } from './card.js'
 const EVENT_BUDGET_MS = 24_000
 
 const UNSUPPORTED_HINT =
-  '未识别到受支持的链接。当前支持 B 站（视频 / b23 短链 / BV 号）、GitHub（仓库 / Issue / PR / Release）、arXiv 论文与知乎（问答 / 专栏）。'
+  '未识别到受支持的链接。当前支持 GitHub、arXiv、X / Twitter、YouTube、Hugging Face、Hacker News、Wikipedia 与 Bluesky。'
 
-/** 防止同一条消息同时命中 URL 与裸 BV 两条正则规则时重复执行自动解析 */
+/** 防止单条消息被重复触发自动解析 */
 const handledAutoSessions = new WeakSet<Session>()
 
 async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): Promise<void> {
@@ -71,9 +71,6 @@ async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): P
 
       if (delivered && dedupeMs > 0) {
         await setCooldown(ctx.db, canonicalDedupeKey, dedupeMs, now).catch(() => {})
-        if (target.site === 'bilibili' && target.kind === 'short') {
-          await setCooldown(ctx.db, rawDedupeKey, dedupeMs, now).catch(() => {})
-        }
       }
     } catch (err) {
       // 自动监听阶段遇风控/404/超时保持静默，避免在群聊刷错误消息
@@ -171,7 +168,7 @@ export default definePlugin<Config>({
   name: 'link-card',
   apiVersion: 5,
   displayName: '智能链接卡片',
-  description: '自动解析 B 站、GitHub、arXiv、知乎链接并发送精炼卡片，底部内嵌「AI 总结」回调按钮按需调用模型，不点零费用',
+  description: '自动解析 GitHub、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky 链接并发送精炼卡片，内嵌按需「AI 总结」按钮与海外图床代理',
   permissions: ['net', 'db'],
   depends: { llm: 'optional' },
   configSchema: CONFIG_SCHEMA,
@@ -192,7 +189,7 @@ export default definePlugin<Config>({
       service: 'link-card',
       method: 'parseForTool',
       description:
-        '解析 B 站（视频/b23短链/BV号）、GitHub（仓库/Issue/PR/Release）、arXiv 论文或知乎（问答/专栏）链接，返回标题、作者、关键指标与摘要正文。仅执行只读外部查询，不会向会话发送消息。',
+        '解析 GitHub、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia 或 Bluesky 链接，返回标题、作者、关键指标与摘要正文。仅执行只读外部查询，不会向会话发送消息。',
       permission: 'member',
       sideEffect: 'none',
       version: 1,
@@ -204,7 +201,7 @@ export default definePlugin<Config>({
         properties: {
           url: {
             type: 'string',
-            description: '要解析的链接、BV 号或 arXiv 编号。',
+            description: '要解析的受支持链接或 arXiv 编号。',
             minLength: 3,
             maxLength: 1024,
           },
@@ -255,20 +252,11 @@ export default definePlugin<Config>({
     },
   },
 
-  // 拆分为大小写不敏感的 URL/arXiv 规则与大小写敏感的 Base58 裸 BV 规则；
-  // priority 0 确保早于聊天事件插件（tier=1），同时在 handler 内避让斜杠指令
+  // 单条精准预筛正则；priority 0 确保早于聊天事件插件（tier=1），同时在 handler 内避让斜杠指令
   regex: [
     {
       pattern: URL_TRIGGER_REGEX_PATTERN,
       flags: 'i',
-      priority: 0,
-      block: false,
-      async handler({ session, ctx }) {
-        await handleAutoDetect(session, ctx)
-      },
-    },
-    {
-      pattern: BARE_BV_REGEX_PATTERN,
       priority: 0,
       block: false,
       async handler({ session, ctx }) {
