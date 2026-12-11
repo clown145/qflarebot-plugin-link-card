@@ -1,5 +1,6 @@
 import { clipText, extractPageMeta, formatDuration, formatZhCount, normalizeSingleLine } from '../html.js'
 import { fetchSafeText, resolveSafeRedirect } from '../http.js'
+import { assertSafePublicUrl } from '../url-safety.js'
 import {
   computeRemainingTimeout,
   ParseError,
@@ -34,6 +35,9 @@ interface BiliViewResponse {
     pages?: Array<{ page?: number; part?: string; duration?: number }>
   }
 }
+
+const BILIBILI_API_UA = 'qflarebot-plugin-link-card/0.1'
+const OFFICIAL_API_BASES = ['https://api.bilibili.com', 'https://api.biliapi.net', 'https://api.biliapi.com'] as const
 
 function upgradeHttps(url: string | undefined): string | undefined {
   if (!url) return undefined
@@ -80,7 +84,66 @@ function isBilibiliInvalidPage(title: string | undefined, finalUrl: string): boo
   )
 }
 
-const BILIBILI_API_UA = 'qflarebot-plugin-link-card/0.1'
+function normalizeCustomApiBase(raw: string): string | null {
+  if (!raw) return null
+  try {
+    const parsed = assertSafePublicUrl(raw, { allowHttp: false })
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '')
+  } catch {
+    return null
+  }
+}
+
+function toParsedVideo(
+  d: NonNullable<BiliViewResponse['data']>,
+  fallbackBvid: string | undefined,
+  fallbackAid: string | undefined,
+): ParsedLinkData {
+  const videoTitle = d.title!
+  const resolvedBvid = d.bvid ?? fallbackBvid
+  const idLabel = resolvedBvid ?? (d.aid ? `av${d.aid}` : `av${fallbackAid ?? ''}`)
+  const canonicalUrl = `https://www.bilibili.com/video/${idLabel}`
+  const metrics: MetricItem[] = []
+  const views = formatZhCount(d.stat?.view)
+  const likes = formatZhCount(d.stat?.like)
+  const favs = formatZhCount(d.stat?.favorite)
+  const coins = formatZhCount(d.stat?.coin)
+  const duration = formatDuration(d.duration)
+  if (views) metrics.push({ label: '播放', value: views })
+  if (likes) metrics.push({ label: '点赞', value: likes })
+  if (coins) metrics.push({ label: '投币', value: coins })
+  if (favs) metrics.push({ label: '收藏', value: favs })
+  if (duration) metrics.push({ label: '时长', value: duration })
+
+  const desc = typeof d.desc === 'string' && d.desc.trim() !== '-' ? d.desc.trim() : undefined
+  const pageLines = (d.pages ?? [])
+    .filter((p) => p.part && p.part.trim())
+    .slice(0, 12)
+    .map((p, idx) => `P${p.page ?? idx + 1}: ${p.part!.trim()}`)
+
+  const contextParts: string[] = []
+  if (desc) contextParts.push(`视频简介：\n${clipText(desc, 3000)}`)
+  if (pageLines.length > 1) contextParts.push(`分P目录：\n${pageLines.join('\n')}`)
+
+  const coverUrl = upgradeHttps(d.pic)
+  const publishedAt = formatDateFromUnix(d.pubdate)
+  const category = d.tname?.trim() || d.tname_v2?.trim() || undefined
+  return {
+    site: 'bilibili',
+    siteLabel: 'B站',
+    badge: idLabel,
+    canonicalUrl,
+    canonicalKey: `bilibili:${idLabel}`,
+    title: normalizeSingleLine(videoTitle, 140),
+    ...(d.owner?.name ? { author: normalizeSingleLine(d.owner.name, 60) } : {}),
+    ...(publishedAt ? { publishedAt } : {}),
+    ...(category ? { category } : {}),
+    metrics,
+    ...(desc ? { abstract: clipText(desc, 1200) } : {}),
+    ...(contextParts.length > 0 ? { summaryContext: contextParts.join('\n\n') } : {}),
+    ...(coverUrl ? { coverUrl, coverReferer: 'https://www.bilibili.com/' } : {}),
+  }
+}
 
 export async function parseBilibili(
   target: Extract<ExtractedTarget, { site: 'bilibili' }>,
@@ -96,6 +159,7 @@ export async function parseBilibili(
       timeoutMs: redirectTimeout,
       allowHttp: false,
       headers: { 'user-agent': BILIBILI_API_UA },
+      stopWhen: (url) => extractVideoIdFromUrl(url) !== null,
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     })
@@ -108,13 +172,26 @@ export async function parseBilibili(
   }
 
   const query = bvid ? `bvid=${encodeURIComponent(bvid)}` : `aid=${encodeURIComponent(aid ?? '')}`
-  const apiUrl = `https://api.bilibili.com/x/web-interface/view?${query}`
-  const apiTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline)
-  if (apiTimeout <= 0) throw new ParseError('upstream', '解析时间预算已耗尽')
+  const customBase = normalizeCustomApiBase(options.config.bilibili_api_base)
 
-  // 无 Cookie 时使用干净的非浏览器 UA（不伪造 Chrome UA/Referer），避免触发 B 站 -412 伪造浏览器风控
-  const requestApi = (withCookie: boolean) => {
-    const headers: Record<string, string> = withCookie
+  // 优先走用户自建中转（不转发 Cookie），再依次尝试官方主域与备用域（api.biliapi.net / api.biliapi.com）
+  const attempts: Array<{ base: string; withCookie: boolean }> = []
+  if (customBase) {
+    attempts.push({ base: customBase, withCookie: false })
+  }
+  for (const officialBase of OFFICIAL_API_BASES) {
+    if (options.config.bilibili_cookie) {
+      attempts.push({ base: officialBase, withCookie: true })
+    }
+    attempts.push({ base: officialBase, withCookie: false })
+  }
+
+  let saw412 = false
+  for (const attempt of attempts) {
+    const remaining = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline, 5000)
+    if (remaining < 800) break
+
+    const headers: Record<string, string> = attempt.withCookie
       ? {
           referer: 'https://www.bilibili.com/',
           accept: 'application/json, text/plain, */*',
@@ -124,85 +201,53 @@ export async function parseBilibili(
           'user-agent': BILIBILI_API_UA,
           accept: 'application/json',
         }
-    return fetchSafeText(apiUrl, {
-      timeoutMs: computeRemainingTimeout(options.config.request_timeout_ms, options.deadline),
-      maxBytes: 256 * 1024,
-      allowHttp: false,
-      headers,
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    })
-  }
 
-  let res = await requestApi(Boolean(options.config.bilibili_cookie))
-  if (options.config.bilibili_cookie && (!res.ok || !res.text.trimStart().startsWith('{'))) {
-    const retryTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline)
-    if (retryTimeout > 1000) {
-      res = await requestApi(false)
+    let res
+    try {
+      res = await fetchSafeText(`${attempt.base}/x/web-interface/view?${query}`, {
+        timeoutMs: remaining,
+        maxBytes: 256 * 1024,
+        allowHttp: false,
+        headers,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      })
+    } catch {
+      continue
     }
-  }
 
-  if (res.ok && !res.truncated) {
+    if (res.status === 412) {
+      saw412 = true
+      continue
+    }
+    if (!res.ok || res.truncated) continue
+
     try {
       const json = JSON.parse(res.text) as BiliViewResponse
-      const d = json.data
-      if (json.code === 0 && d?.title) {
-        const videoTitle = d.title
-        const resolvedBvid = d.bvid ?? bvid
-        const idLabel = resolvedBvid ?? (d.aid ? `av${d.aid}` : `av${aid ?? ''}`)
-        const canonicalUrl = `https://www.bilibili.com/video/${idLabel}`
-        const metrics: MetricItem[] = []
-        const views = formatZhCount(d.stat?.view)
-        const likes = formatZhCount(d.stat?.like)
-        const favs = formatZhCount(d.stat?.favorite)
-        const coins = formatZhCount(d.stat?.coin)
-        const duration = formatDuration(d.duration)
-        if (views) metrics.push({ label: '播放', value: views })
-        if (likes) metrics.push({ label: '点赞', value: likes })
-        if (coins) metrics.push({ label: '投币', value: coins })
-        if (favs) metrics.push({ label: '收藏', value: favs })
-        if (duration) metrics.push({ label: '时长', value: duration })
-
-        const desc = typeof d.desc === 'string' && d.desc.trim() !== '-' ? d.desc.trim() : undefined
-        const pageLines = (d.pages ?? [])
-          .filter((p) => p.part && p.part.trim())
-          .slice(0, 12)
-          .map((p, idx) => `P${p.page ?? idx + 1}: ${p.part!.trim()}`)
-
-        const contextParts: string[] = []
-        if (desc) contextParts.push(`视频简介：\n${clipText(desc, 3000)}`)
-        if (pageLines.length > 1) contextParts.push(`分P目录：\n${pageLines.join('\n')}`)
-
-        const coverUrl = upgradeHttps(d.pic)
-        const publishedAt = formatDateFromUnix(d.pubdate)
-        const category = d.tname?.trim() || d.tname_v2?.trim() || undefined
-        return {
-          site: 'bilibili',
-          siteLabel: 'B站',
-          badge: idLabel,
-          canonicalUrl,
-          canonicalKey: `bilibili:${idLabel}`,
-          title: normalizeSingleLine(videoTitle, 140),
-          ...(d.owner?.name ? { author: normalizeSingleLine(d.owner.name, 60) } : {}),
-          ...(publishedAt ? { publishedAt } : {}),
-          ...(category ? { category } : {}),
-          metrics,
-          ...(desc ? { abstract: clipText(desc, 1200) } : {}),
-          ...(contextParts.length > 0 ? { summaryContext: contextParts.join('\n\n') } : {}),
-          ...(coverUrl ? { coverUrl, coverReferer: 'https://www.bilibili.com/' } : {}),
-        }
+      if (json.code === 0 && json.data?.title) {
+        return toParsedVideo(json.data, bvid, aid)
       }
       if (json.code === -404 || json.code === 62002 || json.code === 62004) {
         throw new ParseError('not_found', '该 B 站视频不存在或不可见')
+      }
+      if (json.code === -412) {
+        saw412 = true
       }
     } catch (err) {
       if (err instanceof ParseError) throw err
     }
   }
 
-  // API 被风控（如 -352 / 412）或响应超限时降级抓取视频页面 OG Meta
-  const fallbackTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline, 6000)
-  if (fallbackTimeout <= 0) throw new ParseError('blocked', 'B 站接口受限且剩余时间不足')
+  // 所有 API 均被风控或不可达时，尝试降级抓取视频页面 OG Meta
+  const fallbackTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline, 5000)
+  if (fallbackTimeout < 800) {
+    throw new ParseError(
+      'blocked',
+      saw412
+        ? 'B 站对当前 Cloudflare 节点 IP 返回 HTTP 412 风控，请在插件配置填写「B 站 API 中转地址」（bilibili_api_base）或有效 B 站 Cookie'
+        : 'B 站接口受限且剩余时间不足',
+    )
+  }
 
   const fallbackId = bvid ?? `av${aid ?? ''}`
   const pageUrl = `https://www.bilibili.com/video/${fallbackId}`
@@ -220,13 +265,27 @@ export async function parseBilibili(
   })
 
   if (!htmlRes.ok) {
-    throw new ParseError(htmlRes.status === 404 ? 'not_found' : 'blocked', `B 站访问受限（HTTP ${htmlRes.status}）`)
+    if (htmlRes.status === 404) {
+      throw new ParseError('not_found', '该 B 站视频不存在或不可见')
+    }
+    if (htmlRes.status === 412 || saw412) {
+      throw new ParseError(
+        'blocked',
+        'B 站对当前 Cloudflare 节点 IP 返回 HTTP 412 风控，请在插件配置填写「B 站 API 中转地址」（bilibili_api_base）或有效 B 站 Cookie',
+      )
+    }
+    throw new ParseError('blocked', `B 站访问受限（HTTP ${htmlRes.status}）`)
   }
 
   const meta = extractPageMeta(htmlRes.text)
   const rawTitle = meta.title?.replace(/_哔哩哔哩_bilibili$/i, '').trim()
   if (isBilibiliInvalidPage(rawTitle, htmlRes.url)) {
-    throw new ParseError('blocked', '未能获取该 B 站视频信息（可能不存在或触发验证码风控）')
+    throw new ParseError(
+      'blocked',
+      saw412
+        ? 'B 站对当前 Cloudflare 节点 IP 返回 HTTP 412 风控，请在插件配置填写「B 站 API 中转地址」（bilibili_api_base）或有效 B 站 Cookie'
+        : '未能获取该 B 站视频信息（可能不存在或触发验证码风控）',
+    )
   }
 
   const coverUrl = upgradeHttps(meta.image)

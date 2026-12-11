@@ -1,6 +1,6 @@
 {
   "name": "link-card",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "apiVersion": 5,
   "permissions": [
     "net",
@@ -238,7 +238,13 @@
         "type": "string",
         "writeOnly": true,
         "title": "B 站 Cookie（可选）",
-        "description": "仅当 Cloudflare 边缘 IP 遇到 B 站 `-352` 风控时选填（如 `SESSDATA=...; buvid3=...`）。",
+        "description": "仅当 Cloudflare 边缘 IP 遇到 B 站 `-352` / `412` 风控时选填（如 `SESSDATA=...; buvid3=...`）。",
+        "default": ""
+      },
+      "bilibili_api_base": {
+        "type": "string",
+        "title": "B 站 API 中转地址（可选）",
+        "description": "Cloudflare Workers 机房 IP（AS13335）常被 B 站返回 HTTP 412；可填入自建反代 HTTPS 基地址（如 `https://bili-api.example.com`，需转发 `/x/web-interface/view` 至 `api.bilibili.com`），插件不会向其转发 Cookie。",
         "default": ""
       },
       "zhihu_cookie": {
@@ -279,6 +285,7 @@
     "request_timeout_ms": 8000,
     "github_token": "",
     "bilibili_cookie": "",
+    "bilibili_api_base": "",
     "zhihu_cookie": "",
     "zhihu_preview_base": ""
   },

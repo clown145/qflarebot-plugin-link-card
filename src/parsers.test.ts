@@ -113,14 +113,50 @@ describe('site parsers', () => {
     expect(res.data.category).toBe('音乐')
     expect(res.data.coverUrl).toBe('https://i0.hdslb.com/bfs/archive/demo.jpg')
     expect(res.data.summaryContext).toContain('P2: 实战演示')
+    // 拿到 BV 号即止跳：仅 1 次短链追踪 + 1 次 API 请求，绝不再多跳去请求 www.bilibili.com
+    expect(mockFetch).toHaveBeenCalledTimes(2)
 
     const evilTarget = extractTargets('https://b23.tv/evil', DEFAULT_CONFIG)[0]!
     await expect(parseTarget(evilTarget, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })).rejects.toThrow(ParseError)
   })
 
+  it('falls back from api.bilibili.com 412 to api.biliapi.net and supports custom bilibili_api_base without leaking cookie', async () => {
+    const mirrorFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url.startsWith('https://api.bilibili.com/')) {
+        return new Response('{"code":-412}', { status: 412 })
+      }
+      if (url.startsWith('https://api.biliapi.net/x/web-interface/view?bvid=BV1NQfVBwEdF')) {
+        return Response.json({
+          code: 0,
+          data: { bvid: 'BV1NQfVBwEdF', title: '备用域成功', stat: { view: 500 } },
+        })
+      }
+      return new Response('banned', { status: 412 })
+    })
+    const target = extractTargets('BV1NQfVBwEdF', DEFAULT_CONFIG)[0]!
+    const mirrorRes = await parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: mirrorFetch })
+    expect(mirrorRes.data.title).toBe('备用域成功')
+
+    const relayFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      expect(url).toBe('https://bili-relay.example.com/x/web-interface/view?bvid=BV1NQfVBwEdF')
+      expect(new Headers(init?.headers).get('cookie')).toBeNull()
+      return Response.json({
+        code: 0,
+        data: { bvid: 'BV1NQfVBwEdF', title: '自建中转成功', stat: { view: 999 } },
+      })
+    })
+    const relayRes = await parseTarget(target, {
+      config: { ...DEFAULT_CONFIG, bilibili_cookie: 'SESSDATA=secret', bilibili_api_base: 'https://bili-relay.example.com/' },
+      fetchImpl: relayFetch,
+    })
+    expect(relayRes.data.title).toBe('自建中转成功')
+  })
+
   it('falls back to Bilibili HTML OG on -352, preserves legitimate captcha tech videos, and rejects real captcha pages', async () => {
     const ogFetch = vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes('api.bilibili.com')) return Response.json({ code: -352 })
+      if (String(input).includes('/x/web-interface/view')) return Response.json({ code: -352 })
       return new Response(
         '<html><head><meta property="og:title" content="手把手教你实现图形验证码识别_哔哩哔哩_bilibili"><meta property="og:description" content="页面简介"><meta property="og:image" content="//i1.hdslb.com/bfs/pic.jpg"></head></html>',
         { status: 200, headers: { 'content-type': 'text/html' } },
@@ -133,7 +169,7 @@ describe('site parsers', () => {
     expect(res.data.degraded).toBe(true)
 
     const captchaFetch = vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes('api.bilibili.com')) return Response.json({ code: -352 })
+      if (String(input).includes('/x/web-interface/view')) return Response.json({ code: -352 })
       return new Response('<html><head><title>验证码_哔哩哔哩</title></head></html>', {
         status: 200,
         headers: { 'content-type': 'text/html' },

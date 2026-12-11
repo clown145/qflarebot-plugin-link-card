@@ -41,6 +41,8 @@ export interface Config {
   github_token: string
   /** B 站 Cookie（可选，遇到边缘 IP 风控时填写） */
   bilibili_cookie: string
+  /** B 站 API 中转基地址（可选，当 Cloudflare 节点 IP 被 B 站 412 封禁时填写自建反代地址） */
+  bilibili_api_base: string
   /** 知乎 Cookie（可选，提升知乎问答/专栏抓取成功率） */
   zhihu_cookie: string
   /** 知乎预览服务基地址（可选，如自建 fxzhihu 实例 https://fxzhihu.example.com） */
@@ -65,6 +67,7 @@ export const DEFAULT_CONFIG: Config = {
   request_timeout_ms: 8000,
   github_token: '',
   bilibili_cookie: '',
+  bilibili_api_base: '',
   zhihu_cookie: '',
   zhihu_preview_base: '',
 }
@@ -203,7 +206,13 @@ export const CONFIG_SCHEMA: JsonSchema = {
       type: 'string',
       writeOnly: true,
       title: 'B 站 Cookie（可选）',
-      description: '仅当 Cloudflare 边缘 IP 遇到 B 站 `-352` 风控时选填（如 `SESSDATA=...; buvid3=...`）。',
+      description: '仅当 Cloudflare 边缘 IP 遇到 B 站 `-352` / `412` 风控时选填（如 `SESSDATA=...; buvid3=...`）。',
+      default: '',
+    },
+    bilibili_api_base: {
+      type: 'string',
+      title: 'B 站 API 中转地址（可选）',
+      description: 'Cloudflare Workers 机房 IP（AS13335）常被 B 站返回 HTTP 412；可填入自建反代 HTTPS 基地址（如 `https://bili-api.example.com`，需转发 `/x/web-interface/view` 至 `api.bilibili.com`），插件不会向其转发 Cookie。',
       default: '',
     },
     zhihu_cookie: {
@@ -266,6 +275,7 @@ export function resolveConfig(raw: Partial<Config> | undefined): Config {
     request_timeout_ms: clampInt(c.request_timeout_ms, DEFAULT_CONFIG.request_timeout_ms, 3000, 15000),
     github_token: sanitizeHeaderSecret(c.github_token),
     bilibili_cookie: sanitizeHeaderSecret(c.bilibili_cookie),
+    bilibili_api_base: typeof c.bilibili_api_base === 'string' ? c.bilibili_api_base.trim().replace(/\/+$/, '') : '',
     zhihu_cookie: sanitizeHeaderSecret(c.zhihu_cookie),
     zhihu_preview_base: typeof c.zhihu_preview_base === 'string' ? c.zhihu_preview_base.trim().replace(/\/+$/, '') : '',
   }

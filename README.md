@@ -10,7 +10,7 @@ QFlareBot 智能链接解析卡片插件：自动识别群聊与单聊中的 **B
   - 总结结果缓存到 D1：多人重复点击直接零费用复用缓存，同时通过 D1 原子并发锁防止连点重复计费；
   - 未安装或停用 `llm` 插件时自动隐藏按钮，卡片解析照常可用。
 - **四大站点深度适配**：
-  - **B 站**：`bilibili.com/video/BV…/av…`（兼容 `/zh-Hans/video/…` 等语言路径）、`b23.tv` / `bili2233.cn` / `acg.tv` 短链自动追踪、裸 `BV` 号识别；展示 UP 主、分区、时长、播放/点赞/投币/收藏、封面图与简介；无 Cookie 场景使用非浏览器 UA 避免 `-412` 风控。
+  - **B 站**：`bilibili.com/video/BV…/av…`（兼容 `/zh-Hans/video/…` 等语言路径）、`b23.tv` / `bili2233.cn` / `acg.tv` 短链自动追踪（拿到 `BV`/`av` 即止跳）、裸 `BV` 号识别；展示 UP 主、分区、时长、播放/点赞/投币/收藏、封面图与简介；主域遇 `412` 自动回退官方备用域 `api.biliapi.net` / `api.biliapi.com`，也支持面板配置自建反代 `bilibili_api_base` 或 `bilibili_cookie` 彻底规避 Cloudflare 机房 IP 风控。
   - **GitHub**：仓库主页、Issue、PR、Release Tag；展示 Star / Fork / 语言 / Issues / 协议与官方社交预览图；点击「AI 总结」时再**按需**拉取 `README.md`；匿名撞限流自动降级 HTML OG，也支持面板配置只读 Token（`writeOnly`）提升至 5,000 req/h。
   - **arXiv**：`arxiv.org/abs|pdf|html/<id>` 与裸 `arXiv:xxxx.xxxxx` 编号；官方 Atom API 提取标题、作者、领域、会议备注与完整 Abstract，点击「AI 总结」零二次请求秒出中文论文速读。
   - **知乎**：问答、问题、专栏文章；知乎匿名接口现要求登录态（40353），支持在面板填写可选 `zhihu_cookie`（`writeOnly`）或自建 `fxzhihu` 预览服务地址（`zhihu_preview_base`），并附安全防盗链封面透传路由；自动监听未配登录态遇 403 时静默跳过不刷群。

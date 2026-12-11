@@ -168,10 +168,13 @@ export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = 
   }
 }
 
-/** 安全追踪短链跳转（如 b23.tv），只读 Location 头、不下载响应正文，每跳均做 SSRF 校验与跨源凭据剥离。 */
+/** 安全追踪短链跳转（如 b23.tv / bili2233.cn），只读 Location 头、不下载响应正文，每跳均做 SSRF 校验与跨源凭据剥离。 */
 export async function resolveSafeRedirect(
   rawUrl: string,
-  options: Pick<SafeFetchOptions, 'timeoutMs' | 'maxRedirects' | 'allowHttp' | 'headers' | 'signal' | 'fetchImpl'> = {},
+  options: Pick<SafeFetchOptions, 'timeoutMs' | 'maxRedirects' | 'allowHttp' | 'headers' | 'signal' | 'fetchImpl'> & {
+    /** 命中目标地址格式后提前终止后续跳转（如已解析出 B 站 BV/av 号，避免继续访问 www.bilibili.com 触发 412） */
+    stopWhen?: (url: string) => boolean
+  } = {},
 ): Promise<string> {
   const fetchFn = options.fetchImpl ?? fetch
   const maxRedirects = options.maxRedirects ?? 3
@@ -184,6 +187,7 @@ export async function resolveSafeRedirect(
     let current = initial
     let sendSensitive = true
     for (let hop = 0; hop < maxRedirects; hop++) {
+      if (options.stopWhen?.(current.href)) return current.href
       if (current.origin !== initial.origin || current.protocol !== initial.protocol) {
         sendSensitive = false
       }
@@ -199,6 +203,7 @@ export async function resolveSafeRedirect(
       const location = res.headers.get('location')
       if (!location) return current.href
       current = assertSafePublicUrl(new URL(location, current.href).href, { allowHttp })
+      if (options.stopWhen?.(current.href)) return current.href
     }
     return current.href
   } finally {
