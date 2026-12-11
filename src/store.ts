@@ -108,8 +108,6 @@ export async function saveCardData(
     now,
     expiresAt,
   )
-  const stored = await loadCard(db, id, now)
-  if (stored) return stored
   return {
     id,
     site: data.site,

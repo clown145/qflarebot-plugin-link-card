@@ -75,7 +75,7 @@ function isBilibiliInvalidPage(title: string | undefined, finalUrl: string): boo
     t.length === 0 ||
     /^(?:哔哩哔哩|bilibili)$/i.test(t) ||
     /干杯~-bilibili/i.test(t) ||
-    /视频去哪了呢|出错啦|安全验证|验证码/i.test(t)
+    /^(?:视频去哪了呢|出错啦|安全验证|验证码)/i.test(t)
   )
 }
 

@@ -37,7 +37,7 @@ describe('extractTargets & split trigger regexes', () => {
 
   it('extracts targets cleanly across Chinese punctuation, rejects GitHub dot-traversal, and preserves multi-segment tags', () => {
     const targets = extractTargets(
-      '推荐（https://github.com/QFlareBot/QFlareBot.git），拦截 https://github.com/foo/..git 与 https://github.com/foo/...git 与 https://github.com/settings/profile，发布 https://github.com/QFlareBot/QFlareBot/releases/tag/@qqbot/sdk@0.9.1 和快看https://arxiv.org/pdf/2401.12345.pdf太强了。',
+      '推荐（https://github.com/QFlareBot/QFlareBot.git），拦截 https://github.com/foo/..git 与 https://github.com/foo/...git 与 https://github.com/foo/bar/releases/tag/v1/%2e%2e/x 与 https://github.com/settings/profile，发布 https://github.com/QFlareBot/QFlareBot/releases/tag/@qqbot/sdk@0.9.1 和快看https://arxiv.org/pdf/2401.12345.pdf太强了。',
       { ...DEFAULT_CONFIG, max_links_per_message: 3 },
     )
     expect(targets).toHaveLength(3)
@@ -110,18 +110,18 @@ describe('site parsers', () => {
     await expect(parseTarget(evilTarget, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })).rejects.toThrow(ParseError)
   })
 
-  it('falls back to Bilibili HTML OG on -352 and rejects captcha/home placeholder pages', async () => {
+  it('falls back to Bilibili HTML OG on -352, preserves legitimate captcha tech videos, and rejects real captcha pages', async () => {
     const ogFetch = vi.fn<typeof fetch>(async (input) => {
       if (String(input).includes('api.bilibili.com')) return Response.json({ code: -352 })
       return new Response(
-        '<html><head><meta property="og:title" content="降级视频_哔哩哔哩_bilibili"><meta property="og:description" content="页面简介"><meta property="og:image" content="//i1.hdslb.com/bfs/pic.jpg"></head></html>',
+        '<html><head><meta property="og:title" content="手把手教你实现图形验证码识别_哔哩哔哩_bilibili"><meta property="og:description" content="页面简介"><meta property="og:image" content="//i1.hdslb.com/bfs/pic.jpg"></head></html>',
         { status: 200, headers: { 'content-type': 'text/html' } },
       )
     })
 
     const target = extractTargets('BV1GJ411x7h7', DEFAULT_CONFIG)[0]!
     const res = await parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: ogFetch })
-    expect(res.data.title).toBe('降级视频')
+    expect(res.data.title).toBe('手把手教你实现图形验证码识别')
     expect(res.data.degraded).toBe(true)
 
     const captchaFetch = vi.fn<typeof fetch>(async (input) => {

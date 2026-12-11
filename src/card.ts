@@ -19,17 +19,18 @@ export interface ReplyBudget {
   remaining: number
   /** 当前事件中是否已观察到带键盘 Markdown 被平台拒收，后续链接直接降级避免重复扣额度 */
   markdownButtonsDenied: boolean
+  /** 当前事件中是否已确认平台接受带键盘 Markdown；未确认前发独立封面需多预留 1 条回退额度 */
+  markdownButtonsConfirmed: boolean
 }
 
 export function createReplyBudget(max = 5): ReplyBudget {
-  return { remaining: Math.max(0, max), markdownButtonsDenied: false }
+  return { remaining: Math.max(0, max), markdownButtonsDenied: false, markdownButtonsConfirmed: false }
 }
 
-/** 仅当平台明确因 Markdown / 键盘权限或消息格式拒收（4xx 且非 429）时触发纯文本降级，避免对限流/超限/网络超时盲目重试 */
+/** 仅当平台因 Markdown / 键盘权限或消息格式拒收（50056 / 400 / 403）时触发纯文本降级，避免对 401/404/429/5xx 盲目重试 */
 export function isMarkdownOrKeyboardRejected(res: SendResult): boolean {
   if (res.ok) return false
-  if (res.code === 50056) return true
-  return res.status >= 400 && res.status < 500 && res.status !== 429
+  return res.code === 50056 || res.status === 400 || res.status === 403
 }
 
 export interface RenderedCard {
@@ -254,12 +255,24 @@ export async function deliverCard(params: {
     const guildMsg: OutgoingMessage = coverUrl
       ? { text: rendered.plainWithSumHint, image: { url: coverUrl } }
       : rendered.plainWithSumHint
-    const res = await trackedReply(session, budget, guildMsg)
+    let res = await trackedReply(session, budget, guildMsg)
+    if (!res.ok && coverUrl && budget.remaining > 0) {
+      ctx.logger.warn('频道图文消息发送失败，自动回退纯文本', {
+        site: data.site,
+        id,
+        status: res.status,
+        code: res.code,
+        error: res.error,
+      })
+      res = await trackedReply(session, budget, rendered.plainWithSumHint)
+    }
     return res.ok
   }
 
-  // 至少预留 1 条给正文卡片，剩余预算 >= 2 才发独立封面图
-  if (coverUrl && budget.remaining >= 2) {
+  // 未确认带按钮 Markdown 权限时需预留 3 条（1 封面 + 1 按钮卡尝试 + 1 降级纯文本），确认或已降级后仅需预留 2 条
+  const coverRequiredBudget =
+    rendered.hasAiButton && !budget.markdownButtonsDenied && !budget.markdownButtonsConfirmed ? 3 : 2
+  if (coverUrl && budget.remaining >= coverRequiredBudget) {
     const imgRes = await trackedReply(session, budget, { image: { url: coverUrl } })
     if (!imgRes.ok) {
       ctx.logger.warn('链接卡片封面发送失败，继续发送文字卡片', {
@@ -280,7 +293,9 @@ export async function deliverCard(params: {
   }
 
   let res = await trackedReply(session, budget, rendered.message)
-  if (!res.ok && rendered.hasAiButton && isMarkdownOrKeyboardRejected(res)) {
+  if (res.ok && rendered.hasAiButton) {
+    budget.markdownButtonsConfirmed = true
+  } else if (!res.ok && rendered.hasAiButton && isMarkdownOrKeyboardRejected(res)) {
     budget.markdownButtonsDenied = true
     ctx.logger.warn('带按钮链接卡片发送失败，自动回退纯文本', {
       site: data.site,

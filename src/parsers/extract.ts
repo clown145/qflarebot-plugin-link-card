@@ -88,6 +88,14 @@ function safeDecodeSegment(seg: string): string {
 
 function parseUrlTarget(rawToken: string): ExtractedTarget | null {
   const cleaned = stripTrailingPunctuation(rawToken)
+  // 在 WHATWG new URL 折叠 `..` / `%2e%2e` 之前先拦截路径穿越段
+  const rawPathPart = cleaned.replace(/^https?:\/\/[^/?#]*/i, '').split(/[?#]/)[0] ?? ''
+  if (rawPathPart.split('/').some((seg) => {
+    const dec = safeDecodeSegment(seg)
+    return dec === '.' || dec === '..'
+  })) {
+    return null
+  }
   let parsed: URL
   try {
     parsed = new URL(cleaned)
@@ -166,8 +174,8 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
     }
     if (segs[2] === 'releases' && segs[3] === 'tag' && segs[4]) {
       const tagSegs = segs.slice(4).map(safeDecodeSegment).filter(Boolean)
+      if (tagSegs.length === 0 || tagSegs.some((s) => s === '.' || s === '..')) return null
       const tag = tagSegs.join('/')
-      if (!tag) return null
       const encodedTag = tagSegs.map((s) => encodeURIComponent(s)).join('/')
       return {
         site: 'github',

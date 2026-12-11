@@ -171,37 +171,123 @@ export function escapeMarkdown(text: string): string {
     .replace(/^([ \t]*)(#{1,6})(?=\s|$)/gm, '$1\\$2')
 }
 
-const BARE_URL_TLDS =
-  'com|cn|net|org|io|dev|ai|app|gov|edu|me|tv|cc|co|xyz|top|vip|site|gg|ly|be|gl|sh|ru|jp|uk|de|fr|kr|hk|tw|info|biz|pro|tech|cloud|wiki'
+/**
+ * 严格 O(N) 线性状态机剥离 Markdown 图片 `![alt](target)` 与链接 `[label](target)`：
+ * - 天然支持目标 URL 内的任意多层平衡括号（如 Wikipedia `Foo_(bar)`）；
+ * - 遇到未闭合 `[text](...` 时绝不产生正则指数回溯（彻底杜绝 ReDoS）。
+ */
+function stripMarkdownLinksAndImages(text: string): string {
+  if (!text.includes('](')) return text
+  const n = text.length
+  let out = ''
+  let i = 0
 
-const BARE_DOMAIN_RE = new RegExp(
-  `(?<![\\w@/.-])(?:www\\.[a-z0-9-]+(?:\\.[a-z0-9-]+)+|[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.(?:${BARE_URL_TLDS}))(?::\\d{2,5})?(?:\\/[^\\s<>"'\\x60\\u3000-\\u303f\\uff00-\\uffef\\u4e00-\\u9fff]*)?`,
+  while (i < n) {
+    const isImage = text[i] === '!' && i + 1 < n && text[i + 1] === '['
+    const bracketStart = isImage ? i + 1 : text[i] === '[' ? i : -1
+    if (bracketStart === -1) {
+      out += text[i]!
+      i += 1
+      continue
+    }
+
+    // 查找匹配的 `]`（不允许跨行或再嵌套未闭合 `[`）
+    let j = bracketStart + 1
+    while (j < n && text[j] !== ']' && text[j] !== '\n' && text[j] !== '[') {
+      j += 1
+    }
+    if (j >= n || text[j] !== ']' || j + 1 >= n || text[j + 1] !== '(') {
+      out += text[i]!
+      i += 1
+      continue
+    }
+
+    // 扫描 `(` 到平衡的 `)`，遇到空白或换行说明不是合法内联链接目标
+    let k = j + 2
+    let depth = 1
+    let validTarget = k < n
+    while (k < n && depth > 0) {
+      const ch = text[k]!
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+        validTarget = false
+        break
+      }
+      if (ch === '(') depth += 1
+      else if (ch === ')') depth -= 1
+      k += 1
+    }
+
+    const label = text.slice(bracketStart + 1, j)
+    if (validTarget && depth === 0 && (isImage || label.length > 0)) {
+      out += isImage ? label.trim() : label
+      i = k
+      continue
+    }
+
+    out += text[i]!
+    i += 1
+  }
+
+  return out
+}
+
+/**
+ * 裸域名清洗（两档 TLD + 严格尾部边界，兼顾 QQ 外链防拒、O(N) 性能与技术文本零误伤）：
+ * - `www.` 前缀：显式网址形态；
+ * - 强网页后缀（com/cn/org/gov/edu/xyz/site/wiki/tv/blog/online/store/shop）：允许 `domain.tld` + 严格尾边界；
+ * - 短/易与代码冲突后缀（net/io/dev/ai/app/co/me/sh/cc/top/info/pro/be/gl/de/fr/ru 等）：仅在后跟 `/path` 时视为链接，
+ *   确保 `vite.config.ts`、`torch.compile`、`git.commit`、`console.info(123)`、`logger.ctx.info`、`deploy.sh`、`main.cc`、`ctx.ai`、`std.io`、`window.top`、`Node.js`、`v1.2.3` 全部原样保留。
+ */
+const STRONG_WEB_TLDS = 'com|cn|org|gov|edu|xyz|site|wiki|tv|blog|online|store|shop'
+const CONTEXTUAL_WEB_TLDS =
+  'net|io|dev|ai|app|co|me|sh|cc|gg|ly|be|gl|de|fr|ru|jp|uk|kr|hk|tw|info|biz|pro|top|vip|tech|cloud'
+
+const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+const URL_PATH_CHARS = `[^\\s<>()'"\\x60\\]\\u3000-\\u303f\\uff00-\\uffef\\u4e00-\\u9fff]+`
+const TAIL_BOUNDARY = '(?![a-z0-9_\\-(]|\\.[a-z0-9])'
+
+// 1) www. 开头的任意裸域名（至少两段，上限 6 段防超长回溯）
+const WWW_DOMAIN_RE = new RegExp(
+  `(?<![\\w@/.-])www\\.${LABEL}(?:\\.${LABEL}){1,5}(?::\\d{2,5})?(?:\\/${URL_PATH_CHARS})?${TAIL_BOUNDARY}`,
+  'gi',
+)
+// 2) 强网页 TLD 裸域名（允许句末句号，拒绝后接字母/数字/下划线/连字符/左括号或 `.ext`）
+const STRONG_DOMAIN_RE = new RegExp(
+  `(?<![\\w@/.-])${LABEL}(?:\\.${LABEL}){0,4}\\.(?:${STRONG_WEB_TLDS})(?::\\d{2,5})?(?:\\/${URL_PATH_CHARS})?${TAIL_BOUNDARY}`,
+  'gi',
+)
+// 3) 短/技术冲突 TLD：仅在明确携带 `/path` 时视为裸链接（如 github.io/repo、t.co/abc、youtu.be/xyz）
+const CONTEXTUAL_DOMAIN_RE = new RegExp(
+  `(?<![\\w@/.-])${LABEL}(?:\\.${LABEL}){0,4}\\.(?:${CONTEXTUAL_WEB_TLDS})(?::\\d{2,5})?\\/${URL_PATH_CHARS}${TAIL_BOUNDARY}`,
   'gi',
 )
 
+function replaceUrlKeepingTrailingPunct(match: string): string {
+  const tail = /[.,;:!?]+$/.exec(match)?.[0] ?? ''
+  return `[链接]${tail}`
+}
+
 /**
  * 统一 QQ 出站文本消毒（用于卡片元数据/摘要与 AI 总结）：
- * 1. 剥离 Markdown 图片与任意 scheme 的超链接（含括号 URL、mqqapi://、javascript: 等）；
- * 2. 清洗裸 http(s) URL 及可能触发 QQ 外链审核的裸域名（如 www.xxx.com / github.com/a/b）；
- * 3. 过滤 QQ 专有指令标签（<qqbot-...>）与伪造提及标签（<@...> / @全体成员），阻断来自外部网页正文的 Prompt Injection。
+ * 1. 线性时间剥离 Markdown 图片与任意 scheme 超链接（无 ReDoS）；
+ * 2. 清洗裸 http(s)/mqqapi/ftp/javascript URL 及易触发 QQ 审核的裸域名（不误伤常见技术词与文件名）；
+ * 3. 过滤 QQ 专有指令标签（<qqbot-...>）与伪造提及标签（<@...> / @全体成员），阻断 Prompt Injection。
  */
 export function sanitizeForQQText(text: string): string {
   if (!text) return ''
 
-  return text
+  return stripMarkdownLinksAndImages(text)
     // 过滤 QQ 专有指令 / 提及标记与 @全体
     .replace(/<qqbot-[^>]*>/gi, '')
     .replace(/<@!?[^>]*>/g, '')
     .replace(/@(?:全体成员|everyone\b)/gi, '[提及]')
-    // Markdown 图片：![alt](url) -> alt（或空）
-    .replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, (_, alt: string) => alt.trim())
-    // Markdown 链接：[text](url) -> text（支持一层嵌套括号与任意 scheme）
-    .replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
     // 显式协议链接（http/https/mqqapi/ftp/javascript 等）
-    .replace(/\b(?:https?|mqqapi|ftp|javascript):\/\/[^\s<>()'"`\]\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]*/gi, '[链接]')
-    .replace(/\b(?:mqqapi|javascript):[^\s<>()'"`\]\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi, '[链接]')
-    // 裸域名 / www. 链接（防止 QQ 审核拒收）
-    .replace(BARE_DOMAIN_RE, '[链接]')
+    .replace(/\b(?:https?|mqqapi|ftp|javascript):\/\/[^\s<>()'"`\]\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]*/gi, replaceUrlKeepingTrailingPunct)
+    .replace(/\b(?:mqqapi|javascript):[^\s<>()'"`\]\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi, replaceUrlKeepingTrailingPunct)
+    // 分档裸域名脱敏
+    .replace(WWW_DOMAIN_RE, replaceUrlKeepingTrailingPunct)
+    .replace(STRONG_DOMAIN_RE, replaceUrlKeepingTrailingPunct)
+    .replace(CONTEXTUAL_DOMAIN_RE, replaceUrlKeepingTrailingPunct)
     .replace(/\r\n?/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()

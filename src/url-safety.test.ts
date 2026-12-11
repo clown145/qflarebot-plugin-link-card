@@ -63,27 +63,32 @@ describe('url-safety, SSRF, and header credential protection', () => {
     expect(isValidCardId('not-a-valid-id')).toBe(false)
   })
 
-  it('strips sensitive credentials on cross-origin redirects and blocks HTTPS->HTTP downgrade', async () => {
+  it('strips sensitive credentials monotonically on cross-origin and bounce-back redirects, and blocks HTTPS->HTTP downgrade', async () => {
     const seenAuth: Array<string | null> = []
     const seenCookie: Array<string | null> = []
-    const crossOriginFetch = vi.fn<typeof fetch>(async (input, init) => {
+    const bounceFetch = vi.fn<typeof fetch>(async (input, init) => {
       const headers = new Headers(init?.headers)
       seenAuth.push(headers.get('authorization'))
       seenCookie.push(headers.get('cookie'))
-      if (String(input) === 'https://api.github.com/repos/a/b') {
-        return new Response(null, { status: 302, headers: { location: 'https://cdn.example.org/payload' } })
+      const u = String(input)
+      if (u === 'https://api.github.com/repos/a/b') {
+        return new Response(null, { status: 302, headers: { location: 'https://cdn.example.org/bounce' } })
+      }
+      if (u === 'https://cdn.example.org/bounce') {
+        // 折返原源也不得再次附带敏感凭据
+        return new Response(null, { status: 302, headers: { location: 'https://api.github.com/final' } })
       }
       return new Response('ok', { status: 200 })
     })
 
     const res = await fetchSafeText('https://api.github.com/repos/a/b', {
-      fetchImpl: crossOriginFetch,
+      fetchImpl: bounceFetch,
       allowHttp: false,
       headers: { authorization: 'Bearer secret_tok', cookie: 'SESSDATA=secret' },
     })
     expect(res.ok).toBe(true)
-    expect(seenAuth).toEqual(['Bearer secret_tok', null])
-    expect(seenCookie).toEqual(['SESSDATA=secret', null])
+    expect(seenAuth).toEqual(['Bearer secret_tok', null, null])
+    expect(seenCookie).toEqual(['SESSDATA=secret', null, null])
 
     const downgradeFetch = vi.fn<typeof fetch>(async () =>
       new Response(null, { status: 302, headers: { location: 'http://api.github.com/repos/a/b' } }),
@@ -140,7 +145,52 @@ describe('url-safety, SSRF, and header credential protection', () => {
     expect((cleaned.match(/```/g) ?? []).length).toBe(2)
 
     expect(sanitizeForQQText('Full Changelog: https://github.com/a/b/compare/v1...v2')).toBe('Full Changelog: [链接]')
+    expect(sanitizeForQQText('Visit example.com. Or check github.io/docs and t.co/abc123!')).toBe(
+      'Visit [链接]. Or check [链接] and [链接]!',
+    )
     expect(escapeMarkdown('## Heading')).toBe('\\## Heading')
     expect(stripHtml('<p>Hello</p><script>const unclosed = 1')).toBe('Hello')
+  })
+
+  it('preserves technical identifiers/filenames/code and avoids ReDoS on unclosed markdown links', () => {
+    const technicalTokens = [
+      'vite.config.ts',
+      'torch.compile',
+      'git.commit',
+      'ctx.config',
+      'app.component.ts',
+      'user.profile',
+      'console.info(123)',
+      'logger.ctx.info',
+      'a.contains(x)',
+      'arr.from()',
+      'test.debug',
+      'foo.method()',
+      'a.network',
+      'a.apply()',
+      'c.global',
+      'd.run()',
+      'e.free()',
+      'f.shell',
+      'deploy.sh',
+      'main.cc',
+      'ctx.ai',
+      'std.io',
+      'window.top',
+      'Node.js',
+      'v1.2.3',
+      'QFlareBot/QFlareBot',
+    ]
+    for (const token of technicalTokens) {
+      expect(sanitizeForQQText(`测试 ${token} 正常保留`), `should preserve ${token}`).toBe(`测试 ${token} 正常保留`)
+    }
+
+    // 回归 P0-1：未闭合长 Markdown 链接必须在毫秒内线性完成（原嵌套量词正则 35 字符耗时 6.8 秒）
+    const adversarial = `[文档](${'a'.repeat(500)}!`
+    const start = Date.now()
+    const out = sanitizeForQQText(adversarial)
+    const elapsed = Date.now() - start
+    expect(elapsed).toBeLessThan(20)
+    expect(out).toBe(adversarial)
   })
 })

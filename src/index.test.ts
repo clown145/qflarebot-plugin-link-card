@@ -255,9 +255,13 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
 
     const cardId = sumBtn!.action.data!
 
-    // 2) 斜杠命令消息（如发给其他插件的 /agent）不触发自动解析
+    // 2) 斜杠命令消息（含斜杠后带空格）不触发自动解析
     const sCmd = await runAllMatchingRegex('/agent 看看 https://github.com/QFlareBot/QFlareBot', ctx, { targetId: 'group-9' })
     expect(sCmd!.replies).toHaveLength(0)
+    const sCmdSpace = await runAllMatchingRegex('/ agent 看看 https://github.com/QFlareBot/QFlareBot', ctx, {
+      targetId: 'group-10',
+    })
+    expect(sCmdSpace!.replies).toHaveLength(0)
 
     // 3) 同群冷却期内重复发同一链接不重复发卡
     const sDup = await runAllMatchingRegex('再来一遍 https://github.com/QFlareBot/QFlareBot', ctx, { targetId: 'group-1' })
@@ -328,6 +332,41 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     expect(getMarkdown(s.replies[1])).toContain('org/r1')
     expect(getMarkdown(s.replies[3])).toContain('org/r2')
     expect(getMarkdown(s.replies[4])).toContain('org/r3')
+
+    // 回归 P2-1：剩 2 条预算且尚未确认带按钮权限时，面对 50056 不发孤儿封面，留足 2 条给“尝试 + 降级纯文本”
+    const ctxWithLlm = createMockContext<Config>(plugin, {
+      db: createMemoryD1(),
+      services: { llm: { chat: vi.fn() } },
+      config: { ...DEFAULT_CONFIG, max_links_per_message: 3, card_layout: 'image_and_card' },
+    })
+    await initStore(ctxWithLlm.db)
+    const limitedBase = createMockSession({ content: '/link https://github.com/org/r1', maxPassiveReplies: 2 })
+    const limitedDelivered: OutgoingMessage[] = []
+    const origLimitedReply = limitedBase.reply.bind(limitedBase)
+    const limitedSession = Object.assign(limitedBase, {
+      async reply(msg: OutgoingMessage) {
+        if (typeof msg !== 'string' && msg.keyboard) {
+          return { ok: false, status: 400, code: 50056, error: '不允许发送原生 markdown', raw: {} }
+        }
+        limitedDelivered.push(msg)
+        return origLimitedReply(msg)
+      },
+    })
+    const { deliverCard, createReplyBudget } = await import('./card.js')
+    const parsedOne = await createLinkCardService(ctxWithLlm).parseForTool('https://github.com/org/r1')
+    const storedOne = await loadCard(ctxWithLlm.db, parsedOne.id!)
+    const ok = await deliverCard({
+      session: limitedSession,
+      ctx: ctxWithLlm,
+      id: storedOne!.id,
+      data: storedOne!.data,
+      config: ctxWithLlm.config,
+      llmAvailable: true,
+      budget: createReplyBudget(2),
+    })
+    expect(ok).toBe(true)
+    expect(limitedDelivered).toHaveLength(1)
+    expect(typeof limitedDelivered[0]).toBe('string')
   })
 
   it('does not double-run when one message matches both URL regex and bare BV regex', async () => {
@@ -597,7 +636,11 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
 
   it('uses short TTL for degraded cards, maps UnsafeUrlError non-retryable, and purges expired rows via cron', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      if (String(input).includes('api.github.com')) return new Response('rate limit', { status: 403 })
+      const url = String(input)
+      if (url === 'https://b23.tv/ssrf1') {
+        return new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } })
+      }
+      if (url.includes('api.github.com')) return new Response('rate limit', { status: 403 })
       return new Response('<html><head><meta property="og:title" content="GitHub - d/e"></head></html>', {
         status: 200,
         headers: { 'content-type': 'text/html' },
@@ -614,6 +657,16 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
 
     const stored = await loadCard(ctx.db, parsed.id!, now)
     expect(stored!.expiresAt - stored!.updatedAt).toBeLessThanOrEqual(15 * 60_000 + 5_000)
+
+    // 验证 UnsafeUrlError 在 tools.parse.mapOutput 中被映射为 unsafe_url 且不可重试
+    const unsafeOut = await svc.parseForTool('https://b23.tv/ssrf1')
+    expect(unsafeOut.ok).toBe(false)
+    expect(unsafeOut.errorCode).toBe('unsafe_url')
+    const mapped = plugin.tools!.parse!.mapOutput!(unsafeOut)
+    expect(mapped).toMatchObject({
+      status: 'failed',
+      error: { code: 'unsafe_url', retryable: false },
+    })
 
     const purged = await purgeExpiredRecords(ctx.db, now + 20 * 60_000)
     expect(purged.cards).toBe(1)

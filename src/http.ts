@@ -118,10 +118,13 @@ export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = 
   try {
     const initial = assertSafePublicUrl(rawUrl, { allowHttp })
     let current = initial
+    // 单调不可逆标志：一旦任一跳发生跨源或协议变更，后续即使折返原源也不再附带敏感凭据
+    let sendSensitive = true
     for (let hop = 0; hop <= maxRedirects; hop++) {
-      const sameOriginAndScheme =
-        current.origin === initial.origin && current.protocol === initial.protocol
-      const headers = buildHopHeaders(options.headers, sameOriginAndScheme)
+      if (current.origin !== initial.origin || current.protocol !== initial.protocol) {
+        sendSensitive = false
+      }
+      const headers = buildHopHeaders(options.headers, sendSensitive)
       const res = await fetchFn(current.href, {
         method: 'GET',
         headers,
@@ -179,10 +182,12 @@ export async function resolveSafeRedirect(
   try {
     const initial = assertSafePublicUrl(rawUrl, { allowHttp })
     let current = initial
+    let sendSensitive = true
     for (let hop = 0; hop < maxRedirects; hop++) {
-      const sameOriginAndScheme =
-        current.origin === initial.origin && current.protocol === initial.protocol
-      const headers = buildHopHeaders(options.headers, sameOriginAndScheme)
+      if (current.origin !== initial.origin || current.protocol !== initial.protocol) {
+        sendSensitive = false
+      }
+      const headers = buildHopHeaders(options.headers, sendSensitive)
       const res = await fetchFn(current.href, {
         method: 'GET',
         headers,

@@ -31,8 +31,8 @@ async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): P
   const config = resolveConfig(ctx.config)
   if (!config.auto_parse_enabled) return
   if (session.addressedToOthers) return
-  // 避让显式斜杠指令（含其他插件命令或因权限被拒的命令），避免与 /agent、/link 等产生重复发卡
-  if (/^\/\S/.test(session.content.trim())) return
+  // 避让显式斜杠指令（含斜杠后带空格以及因权限被拒的命令），避免与 /agent、/link 等产生重复发卡
+  if (/^\/\s*\S/.test(session.content.trim())) return
 
   const targets = extractTargets(session.content, config)
   if (targets.length === 0) return

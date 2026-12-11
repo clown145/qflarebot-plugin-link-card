@@ -25,7 +25,7 @@ function isRedirect(status: number): boolean {
 }
 
 function isAllowedProxyHost(hostname: string): boolean {
-  const host = hostname.toLowerCase()
+  const host = hostname.replace(/\.+$/, '').toLowerCase()
   return ALLOWED_PROXY_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
 }
 
@@ -124,7 +124,7 @@ export function createRoutes(fetchImpl?: typeof fetch, maxBytes = MAX_PROXY_IMAG
               'user-agent': DEFAULT_USER_AGENT,
               accept: 'image/avif,image/webp,image/apng,image/jpeg,image/png,image/gif,*/*;q=0.5',
             }
-            if (card.data.coverReferer && hop === 0) {
+            if (card.data.coverReferer) {
               headers.referer = card.data.coverReferer
             }
             const attempt = await fetchFn(current.href, {
