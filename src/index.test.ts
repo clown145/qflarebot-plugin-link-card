@@ -236,7 +236,7 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     const ctx = createMockContext(plugin, {
       db: createMemoryD1(),
       services: { llm: mockLlm },
-      config: { ...DEFAULT_CONFIG, llm_model: 'mini' },
+      config: { ...DEFAULT_CONFIG, llm_model: 'mini', github_token: 'ghp_test' },
     })
     await initStore(ctx.db)
 
@@ -317,7 +317,7 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     })
     const ctx = createMockContext<Config>(plugin, {
       db: createMemoryD1(),
-      config: { ...DEFAULT_CONFIG, max_links_per_message: 3, card_layout: 'image_and_card' },
+      config: { ...DEFAULT_CONFIG, max_links_per_message: 3, card_layout: 'image_and_card', github_token: 'ghp_test' },
     })
     await initStore(ctx.db)
 
@@ -337,7 +337,7 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     const ctxWithLlm = createMockContext<Config>(plugin, {
       db: createMemoryD1(),
       services: { llm: { chat: vi.fn() } },
-      config: { ...DEFAULT_CONFIG, max_links_per_message: 3, card_layout: 'image_and_card' },
+      config: { ...DEFAULT_CONFIG, max_links_per_message: 3, card_layout: 'image_and_card', github_token: 'ghp_test' },
     })
     await initStore(ctxWithLlm.db)
     const limitedBase = createMockSession({ content: '/link https://github.com/org/r1', maxPassiveReplies: 2 })
@@ -379,7 +379,7 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     })
     const ctx = createMockContext<Config>(plugin, {
       db: createMemoryD1(),
-      config: { ...DEFAULT_CONFIG, max_links_per_message: 1, card_layout: 'markdown_only' },
+      config: { ...DEFAULT_CONFIG, max_links_per_message: 1, card_layout: 'markdown_only', github_token: 'ghp_test' },
     })
     await initStore(ctx.db)
 
@@ -402,7 +402,10 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
       return Response.json({ full_name: 'g/repo', description: 'Guild test', owner: { login: 'g' } })
     })
 
-    const ctx = createMockContext(plugin, { db: createMemoryD1() }) // 无 llm，无 publicUrl
+    const ctx = createMockContext(plugin, {
+      db: createMemoryD1(),
+      config: { ...DEFAULT_CONFIG, github_token: 'ghp_test' },
+    }) // 无 llm，无 publicUrl
     await initStore(ctx.db)
 
     // 知乎有防盗链封面但无 publicUrl → 跳过封面只发 1 条卡片，且无 AI 按钮
@@ -601,7 +604,11 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
       return new Response('not found', { status: 404 })
     })
 
-    const ctx = createMockContext(plugin, { db: createMemoryD1(), publicUrl: 'https://bot.example.com' })
+    const ctx = createMockContext(plugin, {
+      db: createMemoryD1(),
+      publicUrl: 'https://bot.example.com',
+      config: { ...DEFAULT_CONFIG, github_token: 'ghp_test' },
+    })
     await initStore(ctx.db)
 
     // 1) 正常知乎封面走 /img/:id 返回 200
@@ -646,7 +653,10 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
         headers: { 'content-type': 'text/html' },
       })
     })
-    const ctx = createMockContext(plugin, { db: createMemoryD1() })
+    const ctx = createMockContext(plugin, {
+      db: createMemoryD1(),
+      config: { ...DEFAULT_CONFIG, github_token: 'ghp_test' },
+    })
     await initStore(ctx.db)
 
     const now = Date.now()

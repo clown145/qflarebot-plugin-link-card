@@ -216,7 +216,7 @@ describe('site parsers', () => {
     const readme = await fetchGithubReadme('neworg', 'newrepo', 'main', { config: cfg, fetchImpl: mockFetch })
     expect(readme).toContain('Serverless QQ Bot')
 
-    // 超 256 KB 截断或损坏的 GitHub API JSON 不抛 SyntaxError，平滑降级到 HTML OG
+    // 配置 github_token 时，超 256 KB 截断或损坏的 GitHub API JSON 不抛 SyntaxError，平滑降级到 HTML
     const truncatedJsonFetch = vi.fn<typeof fetch>(async (input) => {
       if (String(input).includes('api.github.com')) {
         return new Response('{"tag_name":"v1.0.0","body":"' + 'x'.repeat(300_000), { status: 200 })
@@ -226,37 +226,61 @@ describe('site parsers', () => {
         { status: 200, headers: { 'content-type': 'text/html' } },
       )
     })
-    const relTarget = extractTargets('https://github.com/foo/bar/releases/tag/v1.0.0', DEFAULT_CONFIG)[0]!
-    const fb = await parseTarget(relTarget, { config: DEFAULT_CONFIG, fetchImpl: truncatedJsonFetch })
+    const relTarget = extractTargets('https://github.com/foo/bar/releases/tag/v1.0.0', cfg)[0]!
+    const fb = await parseTarget(relTarget, { config: cfg, fetchImpl: truncatedJsonFetch })
     expect(fb.data.degraded).toBe(true)
     expect(fb.data.title).toBe('foo/bar v1.0.0')
 
-    // GitHub API 403 限流时，仓库 HTML 兜底应提取 Star/Fork/Topics/defaultBranch 并去重标题与描述
-    const repoHtmlFallbackFetch = vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes('api.github.com')) {
-        return new Response('rate limit exceeded', { status: 403 })
+    // 未配置 github_token 时直接走 GitHub 网页 SSR，不触碰匿名 api.github.com，不标降级且完整提取 Star/Fork/License/Topics/defaultBranch
+    const directHtmlFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      expect(url).not.toContain('api.github.com')
+      if (url === 'https://github.com/honojs/hono') {
+        return new Response(
+          `<html><head>
+            <meta property="og:title" content="GitHub - honojs/hono: Web framework built on Web Standards">
+            <meta property="og:description" content="Web framework built on Web Standards. Contribute to honojs/hono development by creating an account on GitHub.">
+            <meta property="og:image" content="https://opengraph.githubassets.com/abc/honojs/hono">
+          </head><body><script type="application/json">{"sidebarAboutData":{"description":"Web framework built on Web Standards","topics":[{"name":"cloudflare-workers"},{"name":"typescript"}],"stargazerCount":33515,"forksCount":1571,"stargazersPath":"/honojs/hono/stargazers","ownerLogin":"honojs","repoName":"hono","repo":{"isArchived":false,"license":{"spdxId":"MIT"}}},"defaultBranch":"main"}</script></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        )
       }
-      return new Response(
-        `<html><head>
-          <meta property="og:title" content="GitHub - QFlareBot/QFlareBot: 运行在 Cloudflare Workers 上的 QQ 机器人框架">
-          <meta property="og:description" content="运行在 Cloudflare Workers 上的 QQ 机器人框架 - QFlareBot/QFlareBot">
-          <meta property="og:image" content="https://opengraph.githubassets.com/abc/QFlareBot/QFlareBot">
-        </head><body><script type="application/json">{"defaultBranch":"main","topics":[{"name":"cloudflare-workers"},{"name":"qqbot"}],"stargazerCount":17,"forksCount":20,"stargazersPath":"/QFlareBot/QFlareBot/stargazers"}</script></body></html>`,
-        { status: 200, headers: { 'content-type': 'text/html' } },
-      )
+      if (url === 'https://github.com/honojs/hono/pull/1') {
+        return new Response(
+          `<html><head>
+            <meta property="og:title" content="Create LICENSE by yusukebe · Pull Request #1 · honojs/hono">
+            <meta property="og:description" content="Add MIT license file">
+          </head><body><script type="application/json">{"state":"MERGED","createdAt":"2021-12-14T20:19:48Z"}</script></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        )
+      }
+      return new Response('not found', { status: 404 })
     })
-    const ghRepoTarget = extractTargets('https://github.com/QFlareBot/QFlareBot', DEFAULT_CONFIG)[0]!
-    const ghFb = await parseTarget(ghRepoTarget, { config: DEFAULT_CONFIG, fetchImpl: repoHtmlFallbackFetch })
-    expect(ghFb.data.degraded).toBe(true)
-    expect(ghFb.data.title).toBe('QFlareBot/QFlareBot')
-    expect(ghFb.data.abstract).toBe('运行在 Cloudflare Workers 上的 QQ 机器人框架')
-    expect(ghFb.data.author).toBe('QFlareBot')
-    expect(ghFb.data.category).toBe('cloudflare-workers / qqbot')
-    expect(ghFb.data.metrics).toEqual([
-      { label: 'Star', value: '17' },
-      { label: 'Fork', value: '20' },
+    const honoTarget = extractTargets('https://github.com/honojs/hono', DEFAULT_CONFIG)[0]!
+    const honoRes = await parseTarget(honoTarget, { config: DEFAULT_CONFIG, fetchImpl: directHtmlFetch })
+    expect(honoRes.data.degraded).toBeUndefined()
+    expect(honoRes.data.title).toBe('honojs/hono')
+    expect(honoRes.data.abstract).toBe('Web framework built on Web Standards')
+    expect(honoRes.data.author).toBe('honojs')
+    expect(honoRes.data.category).toBe('cloudflare-workers / typescript')
+    expect(honoRes.data.metrics).toEqual([
+      { label: 'Star', value: '33.5k' },
+      { label: 'Fork', value: '1.6k' },
+      { label: '协议', value: 'MIT' },
     ])
-    expect(ghFb.data.githubMeta?.defaultBranch).toBe('main')
+    expect(honoRes.data.githubMeta?.defaultBranch).toBe('main')
+    expect(directHtmlFetch).toHaveBeenCalledTimes(1)
+
+    const prTarget = extractTargets('https://github.com/honojs/hono/pull/1', DEFAULT_CONFIG)[0]!
+    const prRes = await parseTarget(prTarget, { config: DEFAULT_CONFIG, fetchImpl: directHtmlFetch })
+    expect(prRes.data.degraded).toBeUndefined()
+    expect(prRes.data.title).toBe('Create LICENSE')
+    expect(prRes.data.author).toBe('yusukebe')
+    expect(prRes.data.publishedAt).toBe('2021-12-14')
+    expect(prRes.data.metrics).toEqual([
+      { label: '类型', value: 'PR' },
+      { label: '状态', value: 'Merged' },
+    ])
   })
 
   it('parses arXiv Atom XML including >20 authors and single-quoted category attribute', async () => {

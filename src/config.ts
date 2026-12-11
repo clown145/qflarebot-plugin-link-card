@@ -199,7 +199,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
       type: 'string',
       writeOnly: true,
       title: 'GitHub Token（可选）',
-      description: '填入只读 Fine-grained / Classic PAT 可将 GitHub API 限额从 60 次/小时提升至 5,000 次/小时。',
+      description: '未填写时直接解析 GitHub 网页元信息与 raw README（不触碰易 403 限流的匿名 API）；填入只读 PAT 后改走鉴权 API（5,000 次/小时），可补全主语言、Open Issues 与完整 Issue/PR/Release 正文。',
       default: '',
     },
     bilibili_cookie: {
