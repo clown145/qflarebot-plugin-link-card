@@ -21,8 +21,6 @@ export interface Config {
   group_dedupe_seconds: number
   /** 卡片展示形态：先封面图再 Markdown 卡片，或仅单条 Markdown 卡片 */
   card_layout: CardLayout
-  /** 有封面图时是否发送封面图（仅 image_and_card 生效） */
-  show_cover: boolean
   /** 卡片正文摘要最大字符数 */
   abstract_max_chars: number
   /** 是否启用底部「AI 总结」回调按钮（需已安装并启用 llm 插件） */
@@ -55,7 +53,6 @@ export const DEFAULT_CONFIG: Config = {
   max_links_per_message: 1,
   group_dedupe_seconds: 300,
   card_layout: 'image_and_card',
-  show_cover: true,
   abstract_max_chars: 180,
   ai_summary_enabled: true,
   llm_model: '',
@@ -107,7 +104,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
     max_links_per_message: {
       type: 'integer',
       title: '单条消息最多解析条数',
-      description: '一条消息同时包含多个链接时的解析上限，避免刷屏（受 QQ 单次被动回复上限限制）。',
+      description: '一条消息同时包含多个链接时的解析上限，避免刷屏（受 QQ 单次 5 条被动回复上限自动约束）。',
       minimum: 1,
       maximum: 3,
       default: DEFAULT_CONFIG.max_links_per_message,
@@ -123,18 +120,11 @@ export const CONFIG_SCHEMA: JsonSchema = {
     card_layout: {
       oneOf: [
         { const: 'image_and_card', title: '封面图 + 精炼信息卡（推荐）' },
-        { const: 'markdown_only', title: '仅单条 Markdown 信息卡' },
+        { const: 'markdown_only', title: '仅单条 Markdown 信息卡（不发封面图）' },
       ],
       title: '卡片形态',
-      description: 'QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面时先发封面图再紧跟卡片与按钮。',
+      description: 'QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。',
       default: DEFAULT_CONFIG.card_layout,
-    },
-    show_cover: {
-      type: 'boolean',
-      title: '发送封面图',
-      description: '关闭后即使处于封面图模式也只发文字卡片，省消息条数。',
-      'x-showIf': { card_layout: 'image_and_card' },
-      default: DEFAULT_CONFIG.show_cover,
     },
     abstract_max_chars: {
       type: 'integer',
@@ -241,6 +231,12 @@ function normalizeSites(raw: unknown): SiteKind[] {
   return out
 }
 
+/** 清理 HTTP 请求头凭据中的换行与控制字符，避免构造 Headers 时抛出 TypeError */
+function sanitizeHeaderSecret(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  return raw.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim()
+}
+
 export function resolveConfig(raw: Partial<Config> | undefined): Config {
   const c = raw ?? {}
   return {
@@ -251,7 +247,6 @@ export function resolveConfig(raw: Partial<Config> | undefined): Config {
     max_links_per_message: clampInt(c.max_links_per_message, DEFAULT_CONFIG.max_links_per_message, 1, 3),
     group_dedupe_seconds: clampInt(c.group_dedupe_seconds, DEFAULT_CONFIG.group_dedupe_seconds, 0, 86400),
     card_layout: c.card_layout === 'markdown_only' ? 'markdown_only' : 'image_and_card',
-    show_cover: typeof c.show_cover === 'boolean' ? c.show_cover : DEFAULT_CONFIG.show_cover,
     abstract_max_chars: clampInt(c.abstract_max_chars, DEFAULT_CONFIG.abstract_max_chars, 60, 500),
     ai_summary_enabled: typeof c.ai_summary_enabled === 'boolean' ? c.ai_summary_enabled : DEFAULT_CONFIG.ai_summary_enabled,
     llm_model: typeof c.llm_model === 'string' ? c.llm_model.trim() : '',
@@ -260,8 +255,8 @@ export function resolveConfig(raw: Partial<Config> | undefined): Config {
     cache_ttl_hours: clampInt(c.cache_ttl_hours, DEFAULT_CONFIG.cache_ttl_hours, 1, 168),
     summary_prompt_extra: typeof c.summary_prompt_extra === 'string' ? c.summary_prompt_extra.trim().slice(0, 600) : '',
     request_timeout_ms: clampInt(c.request_timeout_ms, DEFAULT_CONFIG.request_timeout_ms, 3000, 15000),
-    github_token: typeof c.github_token === 'string' ? c.github_token.trim() : '',
-    bilibili_cookie: typeof c.bilibili_cookie === 'string' ? c.bilibili_cookie.trim() : '',
-    zhihu_cookie: typeof c.zhihu_cookie === 'string' ? c.zhihu_cookie.trim() : '',
+    github_token: sanitizeHeaderSecret(c.github_token),
+    bilibili_cookie: sanitizeHeaderSecret(c.bilibili_cookie),
+    zhihu_cookie: sanitizeHeaderSecret(c.zhihu_cookie),
   }
 }

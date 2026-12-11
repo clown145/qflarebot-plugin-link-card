@@ -2,12 +2,16 @@ import type { Config, SiteKind } from '../config.js'
 import type { ExtractedTarget } from './types.js'
 
 /**
- * 供 manifest 预筛（mayHandle）使用的极速触发正则：
- * 仅命中 B 站 / GitHub / arXiv / 知乎链接、b23 短链、裸 BV 号或裸 arXiv 编号；
- * 普通群聊与任意其他网页链接不会命中，从而避免无谓加载插件。
+ * 清单预筛正则 1（大小写不敏感 `/i`）：仅匹配四大站 URL 与裸 arXiv 编号。
  */
-export const TRIGGER_REGEX_PATTERN =
-  '(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|b23\\.tv\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\bBV1[1-9A-HJ-NP-Za-km-z]{9}\\b|\\barXiv:\\s*\\d{4}\\.\\d{4,5}(?:v\\d+)?\\b)'
+export const URL_TRIGGER_REGEX_PATTERN =
+  '(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|b23\\.tv\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)'
+
+/**
+ * 清单预筛正则 2（大小写敏感，无 `/i`）：严格匹配 Base58 裸 BV 号，
+ * 避免 `/i` 破坏 Base58 排除集，也避免误命中其他域名路径里的 `/BV1...`。
+ */
+export const BARE_BV_REGEX_PATTERN = '(?<![0-9A-Za-z_/-])BV1[1-9A-HJ-NP-Za-km-z]{9}(?![0-9A-Za-z_-])'
 
 /** GitHub 顶级非仓库路径黑名单 */
 const GITHUB_RESERVED_OWNERS = new Set([
@@ -50,7 +54,8 @@ const GITHUB_RESERVED_OWNERS = new Set([
   'users',
 ])
 
-const GITHUB_RESERVED_REPOS = new Set(['followers', 'following', 'repositories', 'stars', 'projects', 'packages'])
+const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/
+const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]{1,100}$/
 
 function stripTrailingPunctuation(raw: string): string {
   let out = raw.trim()
@@ -71,6 +76,14 @@ function stripTrailingPunctuation(raw: string): string {
     break
   }
   return out
+}
+
+function safeDecodeSegment(seg: string): string {
+  try {
+    return decodeURIComponent(seg)
+  } catch {
+    return seg
+  }
 }
 
 function parseUrlTarget(rawToken: string): ExtractedTarget | null {
@@ -95,7 +108,7 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
         site: 'bilibili',
         kind: 'video',
         bvid,
-        rawUrl: cleaned,
+        rawUrl: `https://www.bilibili.com/video/${bvid}`,
         dedupeKey: `bilibili:${bvid}`,
       }
     }
@@ -106,7 +119,7 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
         site: 'bilibili',
         kind: 'video',
         aid,
-        rawUrl: cleaned,
+        rawUrl: `https://www.bilibili.com/video/av${aid}`,
         dedupeKey: `bilibili:av${aid}`,
       }
     }
@@ -132,9 +145,8 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
     const owner = segs[0]!
     let repo = segs[1]!
     if (repo.endsWith('.git')) repo = repo.slice(0, -4)
-    if (!/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(repo)) return null
+    if (!GITHUB_OWNER_RE.test(owner) || !GITHUB_REPO_RE.test(repo) || repo === '.' || repo === '..') return null
     if (GITHUB_RESERVED_OWNERS.has(owner.toLowerCase())) return null
-    if (GITHUB_RESERVED_REPOS.has(repo.toLowerCase()) && segs.length === 2) return null
 
     const ownerLower = owner.toLowerCase()
     const repoLower = repo.toLowerCase()
@@ -153,24 +165,21 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
       }
     }
     if (segs[2] === 'releases' && segs[3] === 'tag' && segs[4]) {
-      let tag: string
-      try {
-        tag = decodeURIComponent(segs[4])
-      } catch {
-        tag = segs[4]
-      }
+      const tagSegs = segs.slice(4).map(safeDecodeSegment).filter(Boolean)
+      const tag = tagSegs.join('/')
+      if (!tag) return null
+      const encodedTag = tagSegs.map((s) => encodeURIComponent(s)).join('/')
       return {
         site: 'github',
         kind: 'release',
         owner,
         repo,
         tag,
-        rawUrl: `https://github.com/${owner}/${repo}/releases/tag/${encodeURIComponent(tag)}`,
+        rawUrl: `https://github.com/${owner}/${repo}/releases/tag/${encodedTag}`,
         dedupeKey: `github:${ownerLower}/${repoLower}@${tag}`,
       }
     }
 
-    // 仓库主页或 blob/tree/commits 等子路径，均归一到仓库卡片（排除 raw/archive 等非页面下载）
     if (segs.length === 2 || segs[2] === 'tree' || segs[2] === 'blob' || segs[2] === 'releases' || segs[2] === 'wiki') {
       return {
         site: 'github',
@@ -291,10 +300,10 @@ export function extractTargets(
 
   // 2) 扫描裸 BV 号（仅 Base58 字符集，降低随机串误判）
   if (config.parse_bare_bv && allowSite('bilibili')) {
-    const bvRe = /(?<![0-9A-Za-z_/-])(BV1[1-9A-HJ-NP-Za-km-z]{9})(?![0-9A-Za-z_-])/g
+    const bvRe = new RegExp(BARE_BV_REGEX_PATTERN, 'g')
     while ((m = bvRe.exec(text)) !== null) {
       if (insideUrl(m.index)) continue
-      const bvid = m[1]!
+      const bvid = m[0]
       found.push({
         index: m.index,
         target: {
@@ -308,9 +317,9 @@ export function extractTargets(
     }
   }
 
-  // 3) 扫描裸 arXiv 编号（如 arXiv:2401.12345）
+  // 3) 扫描裸 arXiv 编号（兼容新编号 arXiv:2401.12345 与旧编号 arXiv:hep-th/9901001）
   if (config.parse_bare_arxiv && allowSite('arxiv')) {
-    const arxivRe = /\barXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?)\b/gi
+    const arxivRe = /\barXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Za-z-]+)?\/\d{7}(?:v\d+)?)\b/gi
     while ((m = arxivRe.exec(text)) !== null) {
       if (insideUrl(m.index)) continue
       const arxivId = m[1]!

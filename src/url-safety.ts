@@ -1,8 +1,8 @@
 /**
  * 外链 SSRF 防线与规范化短 ID 生成。
  *
- * 拦截非 http(s) 协议、内嵌凭证、私网/回环/链路本地/云元数据 IPv4 与 IPv6（含嵌入式 IPv4）、
- * 以及内网保留域名后缀；所有外部 fetch 与重定向跳转必须先经过 assertSafePublicUrl。
+ * 拦截非 http(s) 协议、内嵌凭证、单标签内网主机、私网/回环/链路本地/云元数据 IPv4 与 IPv6（含嵌入式 IPv4）、
+ * 八进制/十六进制 IPv4 变形以及内网保留域名后缀；所有外部 fetch 与重定向跳转必须先经过 assertSafePublicUrl。
  */
 
 const MAX_URL_LENGTH = 2048
@@ -35,16 +35,29 @@ function isRestrictedIpv4Value(value: number): boolean {
   return IPV4_RESTRICTED_BLOCKS.some(({ start, end }) => value >= start && value <= end)
 }
 
-function parseIpv4(host: string): number | undefined {
+function parseStrictIpv4(host: string): number | undefined {
   const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
   if (!match) return undefined
   let value = 0
   for (const part of match.slice(1)) {
+    // 拒绝前导零（如 012.0.0.1 / 0177.0.0.1）避免八进制语义歧义
+    if (part.length > 1 && part.startsWith('0')) return undefined
     const octet = Number(part)
     if (octet > 255) return undefined
     value = value * 256 + octet
   }
   return value
+}
+
+/** 识别非标准点分数字/八进制/十六进制 IPv4 变形（如 012.0.0.1 / 0x7f.0.0.1 / 127.1） */
+function isAmbiguousNumericHost(host: string): boolean {
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return true
+  const parts = host.split('.')
+  if (parts.length >= 2 && parts.length <= 4 && parts.every((p) => /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(p))) {
+    // 标准十进制 4 段 IPv4 已由 parseStrictIpv4 处理，其余数字组合（含八进制、十六进制、2/3 段缩写）一律视为可疑
+    return parseStrictIpv4(host) === undefined
+  }
+  return false
 }
 
 function parseIpv6Groups(host: string): number[] | undefined {
@@ -60,7 +73,7 @@ function parseIpv6Groups(host: string): number[] | undefined {
     const out: number[] = []
     for (const part of text.split(':')) {
       if (part.includes('.')) {
-        const v4 = parseIpv4(part)
+        const v4 = parseStrictIpv4(part)
         if (v4 === undefined) return undefined
         out.push(v4 >>> 16, v4 & 0xffff)
         continue
@@ -78,12 +91,12 @@ function parseIpv6Groups(host: string): number[] | undefined {
     const parsedTail = parseSegment(halves[1] ?? '')
     if (parsedTail === undefined) return undefined
     tail = parsedTail
-  } else if (head.length !== 8) {
-    return undefined
+    const fill = 8 - head.length - tail.length
+    if (fill < 1) return undefined
+    return [...head, ...new Array<number>(fill).fill(0), ...tail]
   }
-  const fill = 8 - head.length - tail.length
-  if (fill < 0) return undefined
-  return [...head, ...new Array<number>(fill).fill(0), ...tail]
+  if (head.length !== 8) return undefined
+  return head
 }
 
 function embeddedIpv4Values(groups: number[]): number[] {
@@ -171,14 +184,12 @@ export function isRestrictedHost(hostname: string): boolean {
   if (!host) return true
   if (RESTRICTED_HOST_EXACT.has(host)) return true
   if (RESTRICTED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true
+  // 拒绝无点号的单标签内网主机名（如 redis / backend / instance-data）
+  if (!host.includes('.')) return true
 
-  const v4 = parseIpv4(host)
+  const v4 = parseStrictIpv4(host)
   if (v4 !== undefined) return isRestrictedIpv4Value(v4)
-
-  // 纯数字或十六进制 IPv4 变形（如 2130706433 / 0x7f000001）一律拒绝
-  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return true
-  // 含八进制/非标准数字段时保守拒绝
-  if (/^\d+(?:\.\d+){1,2}$/.test(host)) return true
+  if (isAmbiguousNumericHost(host)) return true
 
   return false
 }
@@ -203,7 +214,7 @@ export function assertSafePublicUrl(raw: string, opts: { allowHttp?: boolean } =
   }
   const allowHttp = opts.allowHttp ?? true
   if (parsed.protocol !== 'https:' && !(allowHttp && parsed.protocol === 'http:')) {
-    throw new UnsafeUrlError('仅允许 http/https 链接')
+    throw new UnsafeUrlError(allowHttp ? '仅允许 http/https 链接' : '仅允许 https 链接')
   }
   if (parsed.username || parsed.password) {
     throw new UnsafeUrlError('拒绝携带认证凭据的链接')
@@ -214,7 +225,7 @@ export function assertSafePublicUrl(raw: string, opts: { allowHttp?: boolean } =
   return parsed
 }
 
-/** 生成 12 位小写字母数字确定性短 ID（同时用作 D1 主键与 QQ 按钮 buttonData） */
+/** 生成 12 位小写十六进制确定性短 ID（同时用作 D1 主键与 QQ 按钮 buttonData） */
 export async function cardIdFromKey(canonicalKey: string): Promise<string> {
   const bytes = new TextEncoder().encode(canonicalKey)
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))

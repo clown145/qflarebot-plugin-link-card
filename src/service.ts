@@ -3,7 +3,10 @@ import { resolveConfig, type Config, type SiteKind } from './config.js'
 import { clipText } from './html.js'
 import { extractTargets, ParseError, parseTarget, type ExtractedTarget, type MetricItem, type ParsedLinkData } from './parsers/index.js'
 import { loadCard, saveCardData, type StoredCard } from './store.js'
-import { cardIdFromKey } from './url-safety.js'
+import { cardIdFromKey, UnsafeUrlError } from './url-safety.js'
+
+/** 上游触发风控/限流降级时采用较短缓存（15 分钟），避免缺指标卡片被长期锁死 */
+const DEGRADED_CACHE_TTL_MS = 15 * 60_000
 
 export interface ToolParseOutput {
   ok: boolean
@@ -28,7 +31,7 @@ export interface ToolParseOutput {
 export interface LinkCardService {
   resolveTarget(
     target: ExtractedTarget,
-    options?: { signal?: AbortSignal; forceRefresh?: boolean; fetchImpl?: typeof fetch; now?: number },
+    options?: { deadline?: number; signal?: AbortSignal; forceRefresh?: boolean; fetchImpl?: typeof fetch; now?: number },
   ): Promise<{ card: StoredCard; cached: boolean }>
   parseForTool(url: string, signal?: AbortSignal): Promise<ToolParseOutput>
 }
@@ -40,7 +43,7 @@ export function createLinkCardService(
   const resolveTarget: LinkCardService['resolveTarget'] = async (target, options = {}) => {
     const config = resolveConfig(ctx.config)
     const now = options.now ?? Date.now()
-    const ttlMs = config.cache_ttl_hours * 3_600_000
+    const baseTtlMs = config.cache_ttl_hours * 3_600_000
     const fetchImpl = options.fetchImpl ?? defaultFetch
 
     // 除 b23 短链外，提取出的 dedupeKey 与规范化 canonicalKey 一致，先查 D1 缓存可做到 0 上游请求、0 D1 写入
@@ -57,11 +60,12 @@ export function createLinkCardService(
 
     const resolved = await parseTarget(target, {
       config,
+      ...(options.deadline !== undefined ? { deadline: options.deadline } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
       ...(fetchImpl ? { fetchImpl } : {}),
     })
 
-    // b23 短链展开后可能命中已有 BV 缓存，保留已存在的 AI 总结
+    // b23 短链展开或仓库改名后可能命中已有缓存，保留已存在的 AI 总结
     if (!options.forceRefresh && resolved.id !== prelimId) {
       const hit = await loadCard(ctx.db, resolved.id, now)
       if (hit) {
@@ -69,6 +73,7 @@ export function createLinkCardService(
       }
     }
 
+    const ttlMs = resolved.data.degraded ? Math.min(baseTtlMs, DEGRADED_CACHE_TTL_MS) : baseTtlMs
     const saved = await saveCardData(ctx.db, resolved.id, resolved.data, ttlMs, now)
     return { card: saved, cached: false }
   }
@@ -86,6 +91,7 @@ export function createLinkCardService(
     }
     try {
       const { card, cached } = await resolveTarget(target, {
+        deadline: Date.now() + 11_000,
         ...(signal ? { signal } : {}),
       })
       const d: ParsedLinkData = card.data
@@ -109,7 +115,8 @@ export function createLinkCardService(
         ...(d.degraded ? { degraded: true } : {}),
       }
     } catch (err) {
-      const errorCode = err instanceof ParseError ? err.code : 'upstream'
+      const errorCode =
+        err instanceof UnsafeUrlError ? 'unsafe_url' : err instanceof ParseError ? err.code : 'upstream'
       const error = err instanceof Error ? err.message : '链接解析失败'
       return { ok: false, errorCode, error }
     }

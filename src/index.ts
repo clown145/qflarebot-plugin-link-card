@@ -1,27 +1,38 @@
 import { definePlugin } from '@qqbot/sdk'
 import type { PluginContext, Session } from '@qqbot/sdk'
-import { buildHelpMessage, deliverCard, replySmart, SUMMARY_BUTTON_ID } from './card.js'
+import { buildHelpMessage, createReplyBudget, deliverCard, replySmart, SUMMARY_BUTTON_ID } from './card.js'
 import { CONFIG_SCHEMA, DEFAULT_CONFIG, resolveConfig, type Config } from './config.js'
 import { getOptionalLLM } from './llm-contract.js'
-import { extractTargets, ParseError, TRIGGER_REGEX_PATTERN } from './parsers/index.js'
+import { BARE_BV_REGEX_PATTERN, extractTargets, ParseError, URL_TRIGGER_REGEX_PATTERN } from './parsers/index.js'
 import { createRoutes } from './routes.js'
 import { createLinkCardService, type LinkCardService, type ToolParseOutput } from './service.js'
 import { initStore, isCooldownActive, purgeExpiredRecords, setCooldown } from './store.js'
 import { runSummaryFlow } from './summarize.js'
-import { isValidCardId } from './url-safety.js'
+import { isValidCardId, UnsafeUrlError } from './url-safety.js'
 
 export type { Config, CardLayout, SiteKind } from './config.js'
 export type { LinkCardService, ToolParseOutput } from './service.js'
 export type { ExtractedTarget, MetricItem, ParsedLinkData } from './parsers/index.js'
 export { SUMMARY_BUTTON_ID } from './card.js'
 
+/** 单次后台事件统一时间预算（Cloudflare 后台 30 秒，留 6 秒给回复与清理） */
+const EVENT_BUDGET_MS = 24_000
+
 const UNSUPPORTED_HINT =
   '未识别到受支持的链接。当前支持 B 站（视频 / b23 短链 / BV 号）、GitHub（仓库 / Issue / PR / Release）、arXiv 论文与知乎（问答 / 专栏）。'
 
+/** 防止同一条消息同时命中 URL 与裸 BV 两条正则规则时重复执行自动解析 */
+const handledAutoSessions = new WeakSet<Session>()
+
 async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): Promise<void> {
+  if (handledAutoSessions.has(session)) return
+  handledAutoSessions.add(session)
+
   const config = resolveConfig(ctx.config)
   if (!config.auto_parse_enabled) return
   if (session.addressedToOthers) return
+  // 避让显式斜杠指令（含其他插件命令或因权限被拒的命令），避免与 /agent、/link 等产生重复发卡
+  if (/^\/\S/.test(session.content.trim())) return
 
   const targets = extractTargets(session.content, config)
   if (targets.length === 0) return
@@ -30,15 +41,19 @@ async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): P
   const service = createLinkCardService(ctx)
   const dedupeMs = config.group_dedupe_seconds * 1000
   const now = Date.now()
+  const deadline = now + EVENT_BUDGET_MS
+  const budget = createReplyBudget(5)
 
   for (const target of targets) {
+    if (budget.remaining <= 0 || deadline - Date.now() < 1500) break
+
     const rawDedupeKey = `card_sent:${session.scene}:${session.targetId}:${target.dedupeKey}`
     if (dedupeMs > 0 && (await isCooldownActive(ctx.db, rawDedupeKey, now))) {
       continue
     }
 
     try {
-      const { card } = await service.resolveTarget(target, { now })
+      const { card } = await service.resolveTarget(target, { now, deadline })
       const canonicalDedupeKey = `card_sent:${session.scene}:${session.targetId}:${card.id}`
       if (dedupeMs > 0 && (await isCooldownActive(ctx.db, canonicalDedupeKey, now))) {
         continue
@@ -51,6 +66,7 @@ async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): P
         data: card.data,
         config,
         llmAvailable,
+        budget,
       })
 
       if (delivered && dedupeMs > 0) {
@@ -87,9 +103,13 @@ async function handleManualLink(session: Session, ctx: PluginContext<Config>, ar
   }
 
   const service = createLinkCardService(ctx)
+  const deadline = Date.now() + EVENT_BUDGET_MS
+  const budget = createReplyBudget(5)
+
   for (const target of targets) {
+    if (budget.remaining <= 0 || deadline - Date.now() < 1500) break
     try {
-      const { card } = await service.resolveTarget(target)
+      const { card } = await service.resolveTarget(target, { deadline })
       await deliverCard({
         session,
         ctx,
@@ -97,13 +117,14 @@ async function handleManualLink(session: Session, ctx: PluginContext<Config>, ar
         data: card.data,
         config,
         llmAvailable,
+        budget,
       })
     } catch (err) {
       const msg =
-        err instanceof ParseError
+        err instanceof ParseError || err instanceof UnsafeUrlError
           ? err.message
           : `链接解析失败：${err instanceof Error ? err.message.slice(0, 100) : '上游异常'}`
-      await replySmart(session, ctx, msg)
+      await replySmart(session, ctx, msg, budget)
     }
   }
 }
@@ -116,9 +137,11 @@ async function handleManualSum(session: Session, ctx: PluginContext<Config>, arg
     return
   }
 
+  const now = Date.now()
+  const deadline = now + EVENT_BUDGET_MS
   const token = rawInput.split(/\s+/)[0] ?? ''
   if (isValidCardId(token)) {
-    await runSummaryFlow({ session, ctx, config, cardId: token, fromButton: false })
+    await runSummaryFlow({ session, ctx, config, cardId: token, fromButton: false, deadline, now })
     return
   }
 
@@ -131,11 +154,13 @@ async function handleManualSum(session: Session, ctx: PluginContext<Config>, arg
 
   const service = createLinkCardService(ctx)
   try {
-    const { card } = await service.resolveTarget(target)
-    await runSummaryFlow({ session, ctx, config, cardId: card.id, fromButton: false })
+    // 为后续 LLM 总结预留时间：解析阶段最多占用一半预算
+    const parseDeadline = Math.min(deadline - 8_000, now + 10_000)
+    const { card } = await service.resolveTarget(target, { now, deadline: parseDeadline })
+    await runSummaryFlow({ session, ctx, config, cardId: card.id, fromButton: false, deadline, now: Date.now() })
   } catch (err) {
     const msg =
-      err instanceof ParseError
+      err instanceof ParseError || err instanceof UnsafeUrlError
         ? err.message
         : `链接解析失败：${err instanceof Error ? err.message.slice(0, 100) : '上游异常'}`
     await replySmart(session, ctx, msg)
@@ -230,15 +255,27 @@ export default definePlugin<Config>({
     },
   },
 
-  regex: {
-    [`/${TRIGGER_REGEX_PATTERN}/i`]: {
-      priority: -10,
+  // 拆分为大小写不敏感的 URL/arXiv 规则与大小写敏感的 Base58 裸 BV 规则；
+  // priority 0 确保早于聊天事件插件（tier=1），同时在 handler 内避让斜杠指令
+  regex: [
+    {
+      pattern: URL_TRIGGER_REGEX_PATTERN,
+      flags: 'i',
+      priority: 0,
       block: false,
       async handler({ session, ctx }) {
         await handleAutoDetect(session, ctx)
       },
     },
-  },
+    {
+      pattern: BARE_BV_REGEX_PATTERN,
+      priority: 0,
+      block: false,
+      async handler({ session, ctx }) {
+        await handleAutoDetect(session, ctx)
+      },
+    },
+  ],
 
   buttons: {
     [SUMMARY_BUTTON_ID]: {

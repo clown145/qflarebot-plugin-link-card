@@ -5,9 +5,16 @@ import { fetchGithubReadme, parseGithub } from './github.js'
 import { parseZhihu } from './zhihu.js'
 import type { ExtractedTarget, ParsedLinkData, ParseRuntimeOptions } from './types.js'
 
-export { extractTargets, TRIGGER_REGEX_PATTERN } from './extract.js'
+export { BARE_BV_REGEX_PATTERN, extractTargets, URL_TRIGGER_REGEX_PATTERN } from './extract.js'
 export { fetchGithubReadme }
-export { ParseError, type ExtractedTarget, type MetricItem, type ParsedLinkData, type ParseRuntimeOptions } from './types.js'
+export {
+  computeRemainingTimeout,
+  ParseError,
+  type ExtractedTarget,
+  type MetricItem,
+  type ParsedLinkData,
+  type ParseRuntimeOptions,
+} from './types.js'
 
 export interface ResolvedParsedLink {
   id: string

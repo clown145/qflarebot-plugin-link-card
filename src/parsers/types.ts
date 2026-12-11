@@ -95,8 +95,18 @@ export interface ParsedLinkData {
 
 export interface ParseRuntimeOptions {
   config: Config
+  /** 全局事件截止时间戳（毫秒）；存在时会约束单次请求超时 */
+  deadline?: number
   signal?: AbortSignal
   fetchImpl?: typeof fetch
+}
+
+export function computeRemainingTimeout(configTimeoutMs: number, deadline?: number, capMs?: number): number {
+  const base = capMs !== undefined ? Math.min(configTimeoutMs, capMs) : configTimeoutMs
+  if (deadline === undefined) return base
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return 0
+  return Math.min(base, remaining)
 }
 
 export class ParseError extends Error {

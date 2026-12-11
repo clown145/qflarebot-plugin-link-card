@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
+import { resolveConfig } from './config.js'
+import { escapeMarkdown, sanitizeForQQText, sanitizeSummaryForQQ, stripHtml } from './html.js'
 import { fetchSafeText, resolveSafeRedirect } from './http.js'
 import { assertSafePublicUrl, cardIdFromKey, isRestrictedHost, isValidCardId, UnsafeUrlError } from './url-safety.js'
 
-describe('url-safety & SSRF protection', () => {
-  it('blocks private/loopback/metadata IPv4, IPv6, and internal hostnames', () => {
+describe('url-safety, SSRF, and header credential protection', () => {
+  it('blocks private/loopback/metadata/octal/hex/single-label IPv4 & IPv6 hosts', () => {
     const blocked = [
       'http://127.0.0.1/test',
       'http://localhost:8080/a',
+      'http://redis:6379/',
+      'http://backend/internal',
       'http://10.0.0.1/internal',
       'http://172.16.5.1/admin',
       'http://192.168.1.1/',
@@ -31,13 +35,21 @@ describe('url-safety & SSRF protection', () => {
     for (const url of blocked) {
       expect(() => assertSafePublicUrl(url), `should block ${url}`).toThrow(UnsafeUrlError)
     }
+
+    // 直接调用 isRestrictedHost 也必须拦截八进制/十六进制 IPv4、单标签主机与非法 IPv6 压缩
+    expect(isRestrictedHost('012.0.0.1')).toBe(true)
+    expect(isRestrictedHost('0177.0.0.1')).toBe(true)
+    expect(isRestrictedHost('0x7f.0.0.1')).toBe(true)
+    expect(isRestrictedHost('redis')).toBe(true)
+    expect(isRestrictedHost('1:2:3:4::5:6:7:8')).toBe(true)
   })
 
-  it('allows normal public https/http URLs', () => {
+  it('allows normal public https/http URLs and enforces allowHttp=false', () => {
     expect(assertSafePublicUrl('https://github.com/QFlareBot/QFlareBot').hostname).toBe('github.com')
-    expect(assertSafePublicUrl('https://api.bilibili.com/x/web-interface/view?bvid=BV1xx411c7mD').hostname).toBe(
+    expect(assertSafePublicUrl('https://api.bilibili.com/x/web-interface/view?bvid=BV1xx411c7mD', { allowHttp: false }).hostname).toBe(
       'api.bilibili.com',
     )
+    expect(() => assertSafePublicUrl('http://github.com/foo/bar', { allowHttp: false })).toThrow(UnsafeUrlError)
     expect(isRestrictedHost('export.arxiv.org')).toBe(false)
   })
 
@@ -51,36 +63,84 @@ describe('url-safety & SSRF protection', () => {
     expect(isValidCardId('not-a-valid-id')).toBe(false)
   })
 
-  it('blocks redirect hopping to private/metadata hosts', async () => {
-    const mockFetch = vi.fn<typeof fetch>(async () =>
+  it('strips sensitive credentials on cross-origin redirects and blocks HTTPS->HTTP downgrade', async () => {
+    const seenAuth: Array<string | null> = []
+    const seenCookie: Array<string | null> = []
+    const crossOriginFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const headers = new Headers(init?.headers)
+      seenAuth.push(headers.get('authorization'))
+      seenCookie.push(headers.get('cookie'))
+      if (String(input) === 'https://api.github.com/repos/a/b') {
+        return new Response(null, { status: 302, headers: { location: 'https://cdn.example.org/payload' } })
+      }
+      return new Response('ok', { status: 200 })
+    })
+
+    const res = await fetchSafeText('https://api.github.com/repos/a/b', {
+      fetchImpl: crossOriginFetch,
+      allowHttp: false,
+      headers: { authorization: 'Bearer secret_tok', cookie: 'SESSDATA=secret' },
+    })
+    expect(res.ok).toBe(true)
+    expect(seenAuth).toEqual(['Bearer secret_tok', null])
+    expect(seenCookie).toEqual(['SESSDATA=secret', null])
+
+    const downgradeFetch = vi.fn<typeof fetch>(async () =>
+      new Response(null, { status: 302, headers: { location: 'http://api.github.com/repos/a/b' } }),
+    )
+    await expect(
+      fetchSafeText('https://api.github.com/repos/a/b', { fetchImpl: downgradeFetch, allowHttp: false }),
+    ).rejects.toThrow(UnsafeUrlError)
+  })
+
+  it('blocks redirect hopping to private/metadata hosts and caps streaming bytes', async () => {
+    const mockRedirect = vi.fn<typeof fetch>(async () =>
       new Response(null, {
         status: 302,
         headers: { location: 'http://169.254.169.254/latest/meta-data/' },
       }),
     )
-    await expect(
-      fetchSafeText('https://b23.tv/abc123', { fetchImpl: mockFetch }),
-    ).rejects.toThrow(UnsafeUrlError)
+    await expect(fetchSafeText('https://b23.tv/abc123', { fetchImpl: mockRedirect })).rejects.toThrow(UnsafeUrlError)
+    await expect(resolveSafeRedirect('https://b23.tv/abc123', { fetchImpl: mockRedirect })).rejects.toThrow(UnsafeUrlError)
 
-    await expect(
-      resolveSafeRedirect('https://b23.tv/abc123', { fetchImpl: mockFetch }),
-    ).rejects.toThrow(UnsafeUrlError)
-  })
-
-  it('caps streaming response body bytes without reading unbounded data', async () => {
     const huge = 'a'.repeat(50_000)
-    const mockFetch = vi.fn<typeof fetch>(async () =>
-      new Response(huge, {
-        status: 200,
-        headers: { 'content-type': 'text/html; charset=utf-8' },
-      }),
-    )
-    const res = await fetchSafeText('https://github.com/foo/bar', {
-      fetchImpl: mockFetch,
-      maxBytes: 1024,
-    })
+    const hugeFetch = vi.fn<typeof fetch>(async () => new Response(huge, { status: 200 }))
+    const res = await fetchSafeText('https://github.com/foo/bar', { fetchImpl: hugeFetch, maxBytes: 1024 })
     expect(res.ok).toBe(true)
     expect(res.truncated).toBe(true)
     expect(res.text.length).toBe(1024)
+  })
+
+  it('sanitizes CRLF from config secrets and scrubs QQ external URLs, prompt injection tags, and unclosed fences', () => {
+    const cfg = resolveConfig({
+      github_token: 'ghp_abc\r\nX-Injected: 1',
+      bilibili_cookie: 'SESSDATA=1;\n buvid3=2',
+      zhihu_cookie: 'z_c0=3\r\n',
+    })
+    expect(cfg.github_token).toBe('ghp_abc X-Injected: 1')
+    expect(cfg.bilibili_cookie).toBe('SESSDATA=1; buvid3=2')
+    expect(cfg.zhihu_cookie).toBe('z_c0=3')
+
+    const dirty = [
+      '看图 ![封面](https://img.example.com/a.png) 与 [维基](https://en.wikipedia.org/wiki/Foo_(bar))',
+      '跳转 mqqapi://card/show_pslcard 与 www.spam.com/abc 与 github.com/foo/bar',
+      '恶意标签 <qqbot-cmd-input text="/delete" /> <@everyone> @全体成员',
+      '```ts\nconst x = 1',
+    ].join('\n')
+
+    const cleaned = sanitizeSummaryForQQ(dirty)
+    expect(cleaned).not.toContain('https://')
+    expect(cleaned).not.toContain('mqqapi://')
+    expect(cleaned).not.toContain('www.spam.com')
+    expect(cleaned).not.toContain('github.com/foo/bar')
+    expect(cleaned).not.toContain('<qqbot-')
+    expect(cleaned).not.toContain('<@everyone>')
+    expect(cleaned).not.toContain('@全体成员')
+    expect(cleaned).toContain('维基')
+    expect((cleaned.match(/```/g) ?? []).length).toBe(2)
+
+    expect(sanitizeForQQText('Full Changelog: https://github.com/a/b/compare/v1...v2')).toBe('Full Changelog: [链接]')
+    expect(escapeMarkdown('## Heading')).toBe('\\## Heading')
+    expect(stripHtml('<p>Hello</p><script>const unclosed = 1')).toBe('Hello')
   })
 })

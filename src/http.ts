@@ -3,10 +3,14 @@ import { assertSafePublicUrl } from './url-safety.js'
 export const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 
+const SENSITIVE_HEADERS = ['authorization', 'cookie', 'proxy-authorization']
+
 export interface SafeFetchOptions {
   timeoutMs?: number
   maxBytes?: number
   maxRedirects?: number
+  /** 是否允许 http://（含重定向降级）；对 HTTPS API 请求默认可传 false 强制 HTTPS */
+  allowHttp?: boolean
   headers?: Record<string, string>
   signal?: AbortSignal
   fetchImpl?: typeof fetch
@@ -83,26 +87,42 @@ function isRedirectStatus(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308
 }
 
+function buildHopHeaders(
+  base: Record<string, string> | undefined,
+  sameOriginAndScheme: boolean,
+): Headers {
+  const headers = new Headers({
+    'user-agent': DEFAULT_USER_AGENT,
+    'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    ...base,
+  })
+  if (!sameOriginAndScheme) {
+    for (const key of SENSITIVE_HEADERS) {
+      headers.delete(key)
+    }
+  }
+  return headers
+}
+
 /**
- * 带逐跳 SSRF 校验、超时控制与字节流上限的文本抓取。
- * 防止恶意重定向绕过内网防护，也防止超大响应挤爆 Workers 128 MB 内存 / 10 ms CPU 预算。
+ * 带逐跳 SSRF 校验、跨源/协议降级凭据剥离、超时控制与字节流上限的文本抓取。
  */
 export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = {}): Promise<SafeTextResponse> {
   const fetchFn = options.fetchImpl ?? fetch
   const maxRedirects = options.maxRedirects ?? 3
   const maxBytes = options.maxBytes ?? 128 * 1024
   const timeoutMs = options.timeoutMs ?? 8000
+  const allowHttp = options.allowHttp ?? true
   const { signal, cleanup } = linkAbortSignal(timeoutMs, options.signal)
 
   try {
-    let current = assertSafePublicUrl(rawUrl).href
+    const initial = assertSafePublicUrl(rawUrl, { allowHttp })
+    let current = initial
     for (let hop = 0; hop <= maxRedirects; hop++) {
-      const headers = new Headers({
-        'user-agent': DEFAULT_USER_AGENT,
-        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        ...options.headers,
-      })
-      const res = await fetchFn(current, {
+      const sameOriginAndScheme =
+        current.origin === initial.origin && current.protocol === initial.protocol
+      const headers = buildHopHeaders(options.headers, sameOriginAndScheme)
+      const res = await fetchFn(current.href, {
         method: 'GET',
         headers,
         redirect: 'manual',
@@ -116,14 +136,14 @@ export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = 
           return {
             ok: false,
             status: res.status,
-            url: current,
+            url: current.href,
             contentType: res.headers.get('content-type') ?? '',
             text: '',
             truncated: false,
           }
         }
-        const nextUrl = new URL(location, current).href
-        current = assertSafePublicUrl(nextUrl).href
+        const nextHref = new URL(location, current.href).href
+        current = assertSafePublicUrl(nextHref, { allowHttp })
         continue
       }
 
@@ -132,7 +152,7 @@ export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = 
       return {
         ok: res.ok,
         status: res.status,
-        url: current,
+        url: current.href,
         contentType,
         text,
         truncated,
@@ -145,35 +165,37 @@ export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = 
   }
 }
 
-/** 安全追踪短链跳转（如 b23.tv），只读 Location 头、不下载响应正文，每跳均做 SSRF 校验。 */
+/** 安全追踪短链跳转（如 b23.tv），只读 Location 头、不下载响应正文，每跳均做 SSRF 校验与跨源凭据剥离。 */
 export async function resolveSafeRedirect(
   rawUrl: string,
-  options: Pick<SafeFetchOptions, 'timeoutMs' | 'maxRedirects' | 'headers' | 'signal' | 'fetchImpl'> = {},
+  options: Pick<SafeFetchOptions, 'timeoutMs' | 'maxRedirects' | 'allowHttp' | 'headers' | 'signal' | 'fetchImpl'> = {},
 ): Promise<string> {
   const fetchFn = options.fetchImpl ?? fetch
   const maxRedirects = options.maxRedirects ?? 3
   const timeoutMs = options.timeoutMs ?? 6000
+  const allowHttp = options.allowHttp ?? false
   const { signal, cleanup } = linkAbortSignal(timeoutMs, options.signal)
 
   try {
-    let current = assertSafePublicUrl(rawUrl).href
+    const initial = assertSafePublicUrl(rawUrl, { allowHttp })
+    let current = initial
     for (let hop = 0; hop < maxRedirects; hop++) {
-      const res = await fetchFn(current, {
+      const sameOriginAndScheme =
+        current.origin === initial.origin && current.protocol === initial.protocol
+      const headers = buildHopHeaders(options.headers, sameOriginAndScheme)
+      const res = await fetchFn(current.href, {
         method: 'GET',
-        headers: {
-          'user-agent': DEFAULT_USER_AGENT,
-          ...options.headers,
-        },
+        headers,
         redirect: 'manual',
         signal,
       })
       await res.body?.cancel().catch(() => {})
-      if (!isRedirectStatus(res.status)) return current
+      if (!isRedirectStatus(res.status)) return current.href
       const location = res.headers.get('location')
-      if (!location) return current
-      current = assertSafePublicUrl(new URL(location, current).href).href
+      if (!location) return current.href
+      current = assertSafePublicUrl(new URL(location, current.href).href, { allowHttp })
     }
-    return current
+    return current.href
   } finally {
     cleanup()
   }

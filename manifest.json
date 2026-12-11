@@ -36,9 +36,14 @@
   ],
   "regex": [
     {
-      "pattern": "(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|b23\\.tv\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\bBV1[1-9A-HJ-NP-Za-km-z]{9}\\b|\\barXiv:\\s*\\d{4}\\.\\d{4,5}(?:v\\d+)?\\b)",
+      "pattern": "(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|b23\\.tv\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)",
       "flags": "i",
-      "priority": -10,
+      "priority": 0,
+      "block": false
+    },
+    {
+      "pattern": "(?<![0-9A-Za-z_/-])BV1[1-9A-HJ-NP-Za-km-z]{9}(?![0-9A-Za-z_-])",
+      "priority": 0,
       "block": false
     }
   ],
@@ -123,7 +128,7 @@
       "max_links_per_message": {
         "type": "integer",
         "title": "单条消息最多解析条数",
-        "description": "一条消息同时包含多个链接时的解析上限，避免刷屏（受 QQ 单次被动回复上限限制）。",
+        "description": "一条消息同时包含多个链接时的解析上限，避免刷屏（受 QQ 单次 5 条被动回复上限自动约束）。",
         "minimum": 1,
         "maximum": 3,
         "default": 1
@@ -144,21 +149,12 @@
           },
           {
             "const": "markdown_only",
-            "title": "仅单条 Markdown 信息卡"
+            "title": "仅单条 Markdown 信息卡（不发封面图）"
           }
         ],
         "title": "卡片形态",
-        "description": "QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面时先发封面图再紧跟卡片与按钮。",
+        "description": "QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。",
         "default": "image_and_card"
-      },
-      "show_cover": {
-        "type": "boolean",
-        "title": "发送封面图",
-        "description": "关闭后即使处于封面图模式也只发文字卡片，省消息条数。",
-        "x-showIf": {
-          "card_layout": "image_and_card"
-        },
-        "default": true
       },
       "abstract_max_chars": {
         "type": "integer",
@@ -267,7 +263,6 @@
     "max_links_per_message": 1,
     "group_dedupe_seconds": 300,
     "card_layout": "image_and_card",
-    "show_cover": true,
     "abstract_max_chars": 180,
     "ai_summary_enabled": true,
     "llm_model": "",

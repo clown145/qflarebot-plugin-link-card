@@ -85,6 +85,11 @@ export async function loadCard(db: PluginDB, id: string, now = Date.now()): Prom
   }
 }
 
+/**
+ * 写入或刷新卡片元信息。
+ * 若冲突行尚未过期，保留其已生成的 summary / summary_meta / summarizing_until，
+ * 防止并发解析覆盖正在进行中的总结锁或已缓存的 AI 总结。
+ */
 export async function saveCardData(
   db: PluginDB,
   id: string,
@@ -95,7 +100,7 @@ export async function saveCardData(
   const safeTtl = Math.max(60_000, ttlMs)
   const expiresAt = now + safeTtl
   await db.run(
-    'INSERT INTO {cards} (id, site, canonical_url, data_json, summary, summary_meta, summarizing_until, updated_at, expires_at) VALUES (?, ?, ?, ?, NULL, NULL, 0, ?, ?) ON CONFLICT(id) DO UPDATE SET site = excluded.site, canonical_url = excluded.canonical_url, data_json = excluded.data_json, summary = NULL, summary_meta = NULL, summarizing_until = 0, updated_at = excluded.updated_at, expires_at = excluded.expires_at',
+    'INSERT INTO {cards} (id, site, canonical_url, data_json, summary, summary_meta, summarizing_until, updated_at, expires_at) VALUES (?, ?, ?, ?, NULL, NULL, 0, ?, ?) ON CONFLICT(id) DO UPDATE SET site = excluded.site, canonical_url = excluded.canonical_url, data_json = excluded.data_json, summary = CASE WHEN expires_at > excluded.updated_at THEN summary ELSE NULL END, summary_meta = CASE WHEN expires_at > excluded.updated_at THEN summary_meta ELSE NULL END, summarizing_until = CASE WHEN expires_at > excluded.updated_at THEN summarizing_until ELSE 0 END, updated_at = excluded.updated_at, expires_at = CASE WHEN expires_at > excluded.expires_at THEN expires_at ELSE excluded.expires_at END',
     id,
     data.site,
     data.canonicalUrl,
@@ -103,6 +108,8 @@ export async function saveCardData(
     now,
     expiresAt,
   )
+  const stored = await loadCard(db, id, now)
+  if (stored) return stored
   return {
     id,
     site: data.site,
@@ -116,28 +123,32 @@ export async function saveCardData(
   }
 }
 
-/** 原子抢占 AI 总结并发锁，避免多位群友同时点击「AI 总结」导致重复调用模型。 */
+/**
+ * 原子抢占 AI 总结并发锁（要求卡片未过期、尚未生成总结且当前无有效持锁者）。
+ * 成功时返回持锁令牌（lockUntil 时间戳），供 releaseSummaryLock 精确匹配释放；失败返回 null。
+ */
 export async function acquireSummaryLock(
   db: PluginDB,
   id: string,
   lockDurationMs = 30_000,
   now = Date.now(),
-): Promise<boolean> {
-  if (!isValidCardId(id)) return false
-  const lockUntil = now + Math.max(5_000, lockDurationMs)
+): Promise<number | null> {
+  if (!isValidCardId(id)) return null
+  const lockToken = now + Math.max(5_000, lockDurationMs)
   const res = await db.run(
-    'UPDATE {cards} SET summarizing_until = ? WHERE id = ? AND expires_at > ? AND summarizing_until < ?',
-    lockUntil,
+    'UPDATE {cards} SET summarizing_until = ? WHERE id = ? AND expires_at > ? AND summary IS NULL AND summarizing_until <= ?',
+    lockToken,
     id,
     now,
     now,
   )
-  return res.changes > 0
+  return res.changes > 0 ? lockToken : null
 }
 
-export async function releaseSummaryLock(db: PluginDB, id: string): Promise<void> {
+/** 仅当锁令牌匹配时释放锁，避免旧请求超时退出误删后续新持锁者的锁。 */
+export async function releaseSummaryLock(db: PluginDB, id: string, lockToken: number): Promise<void> {
   if (!isValidCardId(id)) return
-  await db.run('UPDATE {cards} SET summarizing_until = 0 WHERE id = ?', id)
+  await db.run('UPDATE {cards} SET summarizing_until = 0 WHERE id = ? AND summarizing_until = ?', id, lockToken)
 }
 
 export async function saveCardSummary(

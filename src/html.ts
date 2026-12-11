@@ -1,5 +1,5 @@
 /**
- * 零依赖轻量 HTML / XML / Markdown 文本工具，严格线性扫描以保护 Workers Free 10 ms CPU 预算。
+ * 零依赖轻量 HTML / XML / Markdown 与 QQ 安全文本工具，严格线性扫描以保护 Workers Free 10 ms CPU 预算。
  */
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -14,6 +14,19 @@ const NAMED_ENTITIES: Record<string, string> = {
   hellip: '…',
   copy: '©',
   middot: '·',
+}
+
+/** 预编译 <meta> 常用属性正则，避免解析循环内反复动态编译 */
+const ATTR_PROPERTY_RE = /\bproperty\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
+const ATTR_NAME_RE = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
+const ATTR_ITEMPROP_RE = /\bitemprop\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
+const ATTR_CONTENT_RE = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
+
+function readAttrByRe(tag: string, re: RegExp): string | undefined {
+  const m = re.exec(tag)
+  if (!m) return undefined
+  const raw = m[1] ?? m[2] ?? m[3]
+  return raw !== undefined ? decodeHtmlEntities(raw).trim() : undefined
 }
 
 export function decodeHtmlEntities(input: string): string {
@@ -37,8 +50,8 @@ export function decodeHtmlEntities(input: string): string {
 export function stripHtml(html: string): string {
   if (!html) return ''
   const noBlocks = html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?(?:<\/script>|$)/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?(?:<\/style>|$)/gi, ' ')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:p|div|li|h[1-6]|blockquote|tr)>/gi, '\n')
   const plain = decodeHtmlEntities(noBlocks.replace(/<[^>]+>/g, ''))
@@ -58,14 +71,6 @@ export interface PageMeta {
   siteName?: string
 }
 
-function readAttr(tag: string, name: string): string | undefined {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + '`' + `]+))`, 'i')
-  const m = re.exec(tag)
-  if (!m) return undefined
-  const raw = m[1] ?? m[2] ?? m[3]
-  return raw !== undefined ? decodeHtmlEntities(raw).trim() : undefined
-}
-
 /** 从 HTML 头部（前 ~128 KB）轻量提取 title 与常见 OG / Twitter / description meta 标签 */
 export function extractPageMeta(html: string): PageMeta {
   const meta: PageMeta = {}
@@ -77,8 +82,12 @@ export function extractPageMeta(html: string): PageMeta {
   while ((m = metaRe.exec(html)) !== null && count < 120) {
     count += 1
     const tag = m[0]
-    const key = (readAttr(tag, 'property') ?? readAttr(tag, 'name') ?? readAttr(tag, 'itemprop'))?.toLowerCase()
-    const content = readAttr(tag, 'content')
+    const key = (
+      readAttrByRe(tag, ATTR_PROPERTY_RE) ??
+      readAttrByRe(tag, ATTR_NAME_RE) ??
+      readAttrByRe(tag, ATTR_ITEMPROP_RE)
+    )?.toLowerCase()
+    const content = readAttrByRe(tag, ATTR_CONTENT_RE)
     if (key && content && !map.has(key)) {
       map.set(key, content)
     }
@@ -157,15 +166,53 @@ export function formatDuration(seconds: number | undefined): string | undefined 
 }
 
 export function escapeMarkdown(text: string): string {
-  return text.replace(/([\\`*_~[\]()<>|])/g, '\\$1')
+  return text
+    .replace(/([\\`*_~[\]()<>|])/g, '\\$1')
+    .replace(/^([ \t]*)(#{1,6})(?=\s|$)/gm, '$1\\$2')
 }
 
-/** 清理 LLM 输出中可能触发 QQ 平台外链拦截的裸 URL，同时保留可读文本 */
-export function sanitizeSummaryForQQ(text: string): string {
+const BARE_URL_TLDS =
+  'com|cn|net|org|io|dev|ai|app|gov|edu|me|tv|cc|co|xyz|top|vip|site|gg|ly|be|gl|sh|ru|jp|uk|de|fr|kr|hk|tw|info|biz|pro|tech|cloud|wiki'
+
+const BARE_DOMAIN_RE = new RegExp(
+  `(?<![\\w@/.-])(?:www\\.[a-z0-9-]+(?:\\.[a-z0-9-]+)+|[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.(?:${BARE_URL_TLDS}))(?::\\d{2,5})?(?:\\/[^\\s<>"'\\x60\\u3000-\\u303f\\uff00-\\uffef\\u4e00-\\u9fff]*)?`,
+  'gi',
+)
+
+/**
+ * 统一 QQ 出站文本消毒（用于卡片元数据/摘要与 AI 总结）：
+ * 1. 剥离 Markdown 图片与任意 scheme 的超链接（含括号 URL、mqqapi://、javascript: 等）；
+ * 2. 清洗裸 http(s) URL 及可能触发 QQ 外链审核的裸域名（如 www.xxx.com / github.com/a/b）；
+ * 3. 过滤 QQ 专有指令标签（<qqbot-...>）与伪造提及标签（<@...> / @全体成员），阻断来自外部网页正文的 Prompt Injection。
+ */
+export function sanitizeForQQText(text: string): string {
+  if (!text) return ''
+
   return text
-    .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/gi, '$1')
-    .replace(/https?:\/\/[^\s)）>》」】]+/gi, '[链接]')
+    // 过滤 QQ 专有指令 / 提及标记与 @全体
+    .replace(/<qqbot-[^>]*>/gi, '')
+    .replace(/<@!?[^>]*>/g, '')
+    .replace(/@(?:全体成员|everyone\b)/gi, '[提及]')
+    // Markdown 图片：![alt](url) -> alt（或空）
+    .replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, (_, alt: string) => alt.trim())
+    // Markdown 链接：[text](url) -> text（支持一层嵌套括号与任意 scheme）
+    .replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, '$1')
+    // 显式协议链接（http/https/mqqapi/ftp/javascript 等）
+    .replace(/\b(?:https?|mqqapi|ftp|javascript):\/\/[^\s<>()'"`\]\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]*/gi, '[链接]')
+    .replace(/\b(?:mqqapi|javascript):[^\s<>()'"`\]\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi, '[链接]')
+    // 裸域名 / www. 链接（防止 QQ 审核拒收）
+    .replace(BARE_DOMAIN_RE, '[链接]')
     .replace(/\r\n?/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+/** 清理 LLM 总结输出：在统一外链/标签消毒基础上补齐因 max_tokens 截断留下的未闭合代码围栏 */
+export function sanitizeSummaryForQQ(text: string): string {
+  let clean = sanitizeForQQText(text)
+  const fenceCount = (clean.match(/```/g) ?? []).length
+  if (fenceCount % 2 === 1) {
+    clean = `${clean}\n\`\`\``
+  }
+  return clean
 }

@@ -1,7 +1,13 @@
 import { clipText, extractPageMeta, formatCompactCount, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
-import type { ExtractedTarget, MetricItem, ParsedLinkData, ParseRuntimeOptions } from './types.js'
-import { ParseError } from './types.js'
+import {
+  computeRemainingTimeout,
+  ParseError,
+  type ExtractedTarget,
+  type MetricItem,
+  type ParsedLinkData,
+  type ParseRuntimeOptions,
+} from './types.js'
 
 interface GithubRepoJson {
   full_name?: string
@@ -54,19 +60,33 @@ function githubApiHeaders(token: string): Record<string, string> {
   return headers
 }
 
+function tryParseJson<T>(text: string, truncated: boolean): T | null {
+  if (truncated || !text) return null
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    return null
+  }
+}
+
 async function fallbackGithubHtml(
   target: Extract<ExtractedTarget, { site: 'github' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
+  const timeoutMs = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline, 6000)
+  if (timeoutMs <= 0) throw new ParseError('upstream', 'GitHub 解析时间预算已耗尽')
+
   const res = await fetchSafeText(target.rawUrl, {
-    timeoutMs: options.config.request_timeout_ms,
+    timeoutMs,
     maxBytes: 128 * 1024,
+    allowHttp: false,
     headers: { accept: 'text/html,application/xhtml+xml' },
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   })
   if (!res.ok) {
-    throw new ParseError(res.status === 404 ? 'not_found' : 'rate_limit', `GitHub 访问失败（HTTP ${res.status}）`)
+    const code = res.status === 404 ? 'not_found' : res.status === 403 || res.status === 429 ? 'rate_limit' : 'upstream'
+    throw new ParseError(code, `GitHub 访问失败（HTTP ${res.status}）`)
   }
   const meta = extractPageMeta(res.text)
   const fullName = `${target.owner}/${target.repo}`
@@ -103,20 +123,23 @@ export async function parseGithub(
   const ownerEnc = encodeURIComponent(target.owner)
   const repoEnc = encodeURIComponent(target.repo)
   const fullName = `${target.owner}/${target.repo}`
+  const apiTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline)
+  if (apiTimeout <= 0) throw new ParseError('upstream', 'GitHub 解析时间预算已耗尽')
 
   if (target.kind === 'issue' || target.kind === 'pull') {
     const apiUrl = `https://api.github.com/repos/${ownerEnc}/${repoEnc}/issues/${target.number}`
     const res = await fetchSafeText(apiUrl, {
-      timeoutMs: options.config.request_timeout_ms,
-      maxBytes: 128 * 1024,
+      timeoutMs: apiTimeout,
+      maxBytes: 256 * 1024,
+      allowHttp: false,
       headers,
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     })
     if (res.status === 404) throw new ParseError('not_found', '该 GitHub Issue / PR 不存在或仓库私有')
-    if (!res.ok) return fallbackGithubHtml(target, options)
+    const d = res.ok ? tryParseJson<GithubIssueJson>(res.text, res.truncated) : null
+    if (!d) return fallbackGithubHtml(target, options)
 
-    const d = JSON.parse(res.text) as GithubIssueJson
     const isPr = Boolean(d.pull_request) || target.kind === 'pull'
     const stateLabel = d.pull_request?.merged_at
       ? 'Merged'
@@ -152,25 +175,34 @@ export async function parseGithub(
   }
 
   if (target.kind === 'release' && target.tag) {
-    const apiUrl = `https://api.github.com/repos/${ownerEnc}/${repoEnc}/releases/tags/${encodeURIComponent(target.tag)}`
+    const encodedTag = target.tag
+      .split('/')
+      .map((s) => encodeURIComponent(s))
+      .join('/')
+    const apiUrl = `https://api.github.com/repos/${ownerEnc}/${repoEnc}/releases/tags/${encodedTag}`
     const res = await fetchSafeText(apiUrl, {
-      timeoutMs: options.config.request_timeout_ms,
-      maxBytes: 128 * 1024,
+      timeoutMs: apiTimeout,
+      maxBytes: 256 * 1024,
+      allowHttp: false,
       headers,
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     })
     if (res.status === 404) throw new ParseError('not_found', '该 GitHub Release 不存在或仓库私有')
-    if (!res.ok) return fallbackGithubHtml(target, options)
+    const d = res.ok ? tryParseJson<GithubReleaseJson>(res.text, res.truncated) : null
+    if (!d) return fallbackGithubHtml(target, options)
 
-    const d = JSON.parse(res.text) as GithubReleaseJson
     const tag = d.tag_name ?? target.tag
     const body = typeof d.body === 'string' && d.body.trim() ? d.body.trim() : undefined
+    const resolvedEncodedTag = tag
+      .split('/')
+      .map((s) => encodeURIComponent(s))
+      .join('/')
     return {
       site: 'github',
       siteLabel: 'GitHub',
       badge: `${fullName} · ${tag}`,
-      canonicalUrl: `https://github.com/${target.owner}/${target.repo}/releases/tag/${encodeURIComponent(tag)}`,
+      canonicalUrl: `https://github.com/${target.owner}/${target.repo}/releases/tag/${resolvedEncodedTag}`,
       canonicalKey: `github:${target.owner.toLowerCase()}/${target.repo.toLowerCase()}@${tag}`,
       title: normalizeSingleLine(d.name?.trim() || `${fullName} ${tag}`, 140),
       ...(d.author?.login ? { author: d.author.login } : {}),
@@ -185,17 +217,19 @@ export async function parseGithub(
   // 默认：仓库主页
   const apiUrl = `https://api.github.com/repos/${ownerEnc}/${repoEnc}`
   const res = await fetchSafeText(apiUrl, {
-    timeoutMs: options.config.request_timeout_ms,
-    maxBytes: 128 * 1024,
+    timeoutMs: apiTimeout,
+    maxBytes: 256 * 1024,
+    allowHttp: false,
     headers,
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   })
   if (res.status === 404) throw new ParseError('not_found', '该 GitHub 仓库不存在或为私有仓库')
-  if (!res.ok) return fallbackGithubHtml(target, options)
+  const d = res.ok ? tryParseJson<GithubRepoJson>(res.text, res.truncated) : null
+  if (!d) return fallbackGithubHtml(target, options)
 
-  const d = JSON.parse(res.text) as GithubRepoJson
   const resolvedName = d.full_name ?? fullName
+  const [resolvedOwner = target.owner, resolvedRepo = target.repo] = resolvedName.split('/')
   const metrics: MetricItem[] = []
   const stars = formatCompactCount(d.stargazers_count)
   const forks = formatCompactCount(d.forks_count)
@@ -224,34 +258,37 @@ export async function parseGithub(
     metrics,
     ...(desc ? { abstract: clipText(desc, 1000) } : {}),
     githubMeta: {
-      owner: target.owner,
-      repo: target.repo,
+      owner: resolvedOwner,
+      repo: resolvedRepo,
       kind: 'repo',
       ...(d.default_branch ? { defaultBranch: d.default_branch } : {}),
     },
-    coverUrl: `https://opengraph.githubassets.com/1/${target.owner}/${target.repo}`,
+    coverUrl: `https://opengraph.githubassets.com/1/${encodeURIComponent(resolvedOwner)}/${encodeURIComponent(resolvedRepo)}`,
   }
 }
 
-/** 仅在点击「AI 总结」时按需拉取 GitHub 仓库 README 原文（截断至前 64 KB / 9000 字） */
+/** 仅在点击「AI 总结」时按需拉取 GitHub 仓库 README 原文（总耗时封顶 4 秒，截断前 64 KB / 9000 字） */
 export async function fetchGithubReadme(
   owner: string,
   repo: string,
   defaultBranch: string | undefined,
   options: ParseRuntimeOptions,
 ): Promise<string | undefined> {
-  const timeoutMs = Math.min(options.config.request_timeout_ms, 5000)
+  const readmeDeadline = Math.min(options.deadline ?? Date.now() + 4_000, Date.now() + 4_000)
   const ownerEnc = encodeURIComponent(owner)
   const repoEnc = encodeURIComponent(repo)
 
   // 优先走 raw.githubusercontent.com（不耗 GitHub REST API 限额）
   const branches = defaultBranch ? [defaultBranch] : ['main', 'master']
   for (const branch of branches) {
+    const remaining = readmeDeadline - Date.now()
+    if (remaining < 500) return undefined
     const rawUrl = `https://raw.githubusercontent.com/${ownerEnc}/${repoEnc}/${encodeURIComponent(branch)}/README.md`
     try {
       const res = await fetchSafeText(rawUrl, {
-        timeoutMs,
+        timeoutMs: Math.min(options.config.request_timeout_ms, remaining),
         maxBytes: 64 * 1024,
+        allowHttp: false,
         headers: { accept: 'text/plain, text/markdown' },
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
@@ -264,11 +301,14 @@ export async function fetchGithubReadme(
     }
   }
 
+  const remaining = readmeDeadline - Date.now()
+  if (remaining < 500) return undefined
   // 兜底：通过 GitHub API `/readme` 获取非标准命名（如 readme.rst / README.zh.md）
   try {
     const apiRes = await fetchSafeText(`https://api.github.com/repos/${ownerEnc}/${repoEnc}/readme`, {
-      timeoutMs,
+      timeoutMs: Math.min(options.config.request_timeout_ms, remaining),
       maxBytes: 64 * 1024,
+      allowHttp: false,
       headers: {
         ...githubApiHeaders(options.config.github_token),
         accept: 'application/vnd.github.raw+json',

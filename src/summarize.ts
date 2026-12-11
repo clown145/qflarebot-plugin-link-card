@@ -17,7 +17,7 @@ import {
 
 /** 同会话同卡片刚发过总结时的防连点窗口（30 秒），避免群友连续点击刷屏 */
 const SESSION_SUMMARY_DEDUPE_MS = 30_000
-/** 单次事件后台预算 30 秒，总结链路留出 6 秒安全余量 */
+/** 单次事件后台预算 30 秒，总结链路默认留出 6 秒安全余量 */
 const TOTAL_SUMMARY_BUDGET_MS = 24_000
 const MAX_LLM_TIMEOUT_MS = 18_000
 
@@ -35,7 +35,7 @@ function buildSystemPrompt(data: ParsedLinkData, extraPrompt: string): string {
 
   const rules = [
     siteRule,
-    '通用约束：使用精炼的中文 Markdown 列表，总字数控制在 300 字左右，不要输出开场白或套话，不要编造材料中不存在的事实，严禁输出任何 http:// 或 https:// 网址链接。',
+    '通用约束：使用精炼的中文 Markdown 列表，总字数控制在 300 字左右，不要输出开场白或套话，不要编造材料中不存在的事实，严禁输出任何网址链接、裸域名或特殊标签。',
   ]
   if (extraPrompt) {
     rules.push(`附加风格要求：${extraPrompt}`)
@@ -71,58 +71,77 @@ export interface SummarizeOptions {
   cardId: string
   /** 是否由 QQ 回调按钮触发（true 时走 event_id 被动回复并支持返回 InteractionCode 轻提示） */
   fromButton: boolean
+  /** 外部事件共享截止时间戳（例如 `/link sum <url>` 先解析再总结时扣除已耗时间） */
+  deadline?: number
+  signal?: AbortSignal
   fetchImpl?: typeof fetch
   now?: number
+}
+
+async function deliverCachedSummary(params: {
+  session: Session
+  ctx: PluginContext<Config>
+  card: StoredCard
+  sessionDedupeKey: string
+  fromButton: boolean
+  now: number
+}): Promise<InteractionCode | void> {
+  const { session, ctx, card, sessionDedupeKey, fromButton, now } = params
+  if (fromButton && (await isCooldownActive(ctx.db, sessionDedupeKey, now))) {
+    // 同会话 30 秒内刚发过同一张卡的总结，返回 3（重复操作）防止刷屏
+    return 3
+  }
+  const ok = await replySmart(
+    session,
+    ctx,
+    buildSummaryMessage({ data: card.data, summary: card.summary!, meta: card.summaryMeta, cached: true }),
+  )
+  if (!ok) {
+    return fromButton ? 1 : undefined
+  }
+  // 仅在真正投递成功后才写入防连点冷却
+  await setCooldown(ctx.db, sessionDedupeKey, SESSION_SUMMARY_DEDUPE_MS, now).catch(() => {})
+  return undefined
 }
 
 /**
  * 按需生成或读取已缓存的 AI 总结：
  * - 未点击按钮永不调用；
  * - 命中 D1 缓存直接零费用返回；
- * - 并发点击通过 D1 原子锁防重复计费；
+ * - 并发点击通过带 `summary IS NULL` 条件的 D1 原子锁防 TOCTOU 重复计费，并用令牌校验释放锁；
  * - 生成结果写回 D1 并走 `session.reply()`（按钮场景自动走 `event_id` 被动回复）。
  */
 export async function runSummaryFlow(options: SummarizeOptions): Promise<InteractionCode | void> {
   const { session, ctx, config, cardId, fromButton } = options
   const now = options.now ?? Date.now()
-  const deadline = now + TOTAL_SUMMARY_BUDGET_MS
+  const deadline = options.deadline ?? now + TOTAL_SUMMARY_BUDGET_MS
 
   if (!config.ai_summary_enabled) {
-    if (fromButton) {
-      await replySmart(session, ctx, '管理员已关闭 AI 总结功能。')
-      return
-    }
-    await replySmart(session, ctx, '当前未开启 AI 总结功能，可在插件配置中启用。')
-    return
+    const ok = await replySmart(
+      session,
+      ctx,
+      fromButton ? '管理员已关闭 AI 总结功能。' : '当前未开启 AI 总结功能，可在插件配置中启用。',
+    )
+    return !ok && fromButton ? 1 : undefined
   }
 
   const llm = getOptionalLLM(ctx)
   if (!llm) {
-    await replySmart(session, ctx, '未检测到可用的 llm 插件，无法生成 AI 总结。请先安装并启用 LLM 接口插件。')
-    return
+    const ok = await replySmart(session, ctx, '未检测到可用的 llm 插件，无法生成 AI 总结。请先安装并启用 LLM 接口插件。')
+    return !ok && fromButton ? 1 : undefined
   }
 
   const card: StoredCard | null = await loadCard(ctx.db, cardId, now)
   if (!card) {
-    await replySmart(session, ctx, '该链接卡片缓存已过期，请重新发送链接或使用 `/link <链接>`。')
-    return
+    const ok = await replySmart(session, ctx, '该链接卡片缓存已过期，请重新发送链接或使用 `/link <链接>`。')
+    return !ok && fromButton ? 1 : undefined
   }
 
   const sessionDedupeKey = `sum_sent:${session.scene}:${session.targetId}:${cardId}`
 
   // 1) 命中已有总结缓存：零模型调用、零费用
   if (card.summary) {
-    if (fromButton && (await isCooldownActive(ctx.db, sessionDedupeKey, now))) {
-      // 同会话 30 秒内刚发过同一张卡的总结，返回 3（重复操作）防止刷屏
-      return 3
-    }
-    await setCooldown(ctx.db, sessionDedupeKey, SESSION_SUMMARY_DEDUPE_MS, now).catch(() => {})
-    await replySmart(
-      session,
-      ctx,
-      buildSummaryMessage({ data: card.data, summary: card.summary, meta: card.summaryMeta, cached: true }),
-    )
-    return
+    return deliverCachedSummary({ session, ctx, card, sessionDedupeKey, fromButton, now })
   }
 
   // 2) 单用户新总结冷却（Bot 管理员不受限）
@@ -135,9 +154,14 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
     }
   }
 
-  // 3) D1 原子抢锁，阻止多人同时点击重复调用 LLM
-  const locked = await acquireSummaryLock(ctx.db, cardId, 30_000, now)
-  if (!locked) {
+  // 3) D1 原子抢锁（带 summary IS NULL 防 TOCTOU），阻止多人同时点击重复调用 LLM
+  const lockToken = await acquireSummaryLock(ctx.db, cardId, 30_000, now)
+  if (lockToken === null) {
+    // 抢锁失败可能是另一路并发刚刚完成总结，重读一次若已有总结则直接零费用复用缓存
+    const refreshed = await loadCard(ctx.db, cardId, Date.now())
+    if (refreshed?.summary) {
+      return deliverCachedSummary({ session, ctx, card: refreshed, sessionDedupeKey, fromButton, now: Date.now() })
+    }
     if (fromButton) return 2 // 正在由他人触发生成中
     await replySmart(session, ctx, '该链接的 AI 总结正在生成中，请稍候片刻再试。')
     return
@@ -159,6 +183,8 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
         card.data.githubMeta.defaultBranch,
         {
           config,
+          deadline: Math.min(deadline - 6_000, Date.now() + 4_000),
+          ...(options.signal ? { signal: options.signal } : {}),
           ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
         },
       )
@@ -180,6 +206,7 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
       temperature: 0.3,
       max_tokens: config.summary_max_tokens,
       timeout_ms: Math.min(MAX_LLM_TIMEOUT_MS, remainingMs),
+      ...(options.signal ? { signal: options.signal } : {}),
     })
 
     const summaryText = sanitizeSummaryForQQ(result.text ?? '')
@@ -187,36 +214,42 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
       throw new Error('模型未返回有效文本')
     }
 
+    const doneAt = Date.now()
     const meta: SummaryMeta = {
       alias: result.alias || config.llm_model || 'default',
       model: result.model || '',
-      generatedAt: Date.now(),
+      generatedAt: doneAt,
     }
-    const cacheExpiresAt = Date.now() + config.cache_ttl_hours * 3_600_000
+    const cacheExpiresAt = doneAt + config.cache_ttl_hours * 3_600_000
 
-    await saveCardSummary(ctx.db, cardId, summaryText, meta, cacheExpiresAt, Date.now())
+    await saveCardSummary(ctx.db, cardId, summaryText, meta, cacheExpiresAt, doneAt)
     lockHeld = false
 
-    await setCooldown(ctx.db, sessionDedupeKey, SESSION_SUMMARY_DEDUPE_MS, Date.now()).catch(() => {})
     if (!session.isBotAdmin && config.summary_cooldown_seconds > 0 && session.userId) {
-      await setCooldown(ctx.db, userCooldownKey, config.summary_cooldown_seconds * 1000, Date.now()).catch(() => {})
+      await setCooldown(ctx.db, userCooldownKey, config.summary_cooldown_seconds * 1000, doneAt).catch(() => {})
     }
 
-    await replySmart(
+    const sentOk = await replySmart(
       session,
       ctx,
       buildSummaryMessage({ data: card.data, summary: summaryText, meta, cached: false }),
     )
+    if (!sentOk) {
+      return fromButton ? 1 : undefined
+    }
+    await setCooldown(ctx.db, sessionDedupeKey, SESSION_SUMMARY_DEDUPE_MS, doneAt).catch(() => {})
+    return undefined
   } catch (err) {
     ctx.logger.warn('AI 总结生成失败', {
       cardId,
       site: card.data.site,
       error: err instanceof Error ? err.message : String(err),
     })
-    await replySmart(session, ctx, describeLLMError(err))
+    const replied = await replySmart(session, ctx, describeLLMError(err))
+    return !replied && fromButton ? 1 : undefined
   } finally {
     if (lockHeld) {
-      await releaseSummaryLock(ctx.db, cardId).catch(() => {})
+      await releaseSummaryLock(ctx.db, cardId, lockToken).catch(() => {})
     }
   }
 }

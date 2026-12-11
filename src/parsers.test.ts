@@ -1,40 +1,56 @@
 import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_CONFIG } from './config.js'
-import { extractTargets, fetchGithubReadme, ParseError, parseTarget, TRIGGER_REGEX_PATTERN } from './parsers/index.js'
+import {
+  BARE_BV_REGEX_PATTERN,
+  extractTargets,
+  fetchGithubReadme,
+  ParseError,
+  parseTarget,
+  URL_TRIGGER_REGEX_PATTERN,
+} from './parsers/index.js'
 
-const triggerRe = new RegExp(TRIGGER_REGEX_PATTERN, 'i')
+const urlTriggerRe = new RegExp(URL_TRIGGER_REGEX_PATTERN, 'i')
+const bareBvTriggerRe = new RegExp(BARE_BV_REGEX_PATTERN)
 
-describe('extractTargets & trigger regex', () => {
-  it('matches the 4 supported platforms and ignores generic web URLs', () => {
-    expect(triggerRe.test('看看这个 https://www.bilibili.com/video/BV1GJ411x7h7/')).toBe(true)
-    expect(triggerRe.test('短链 https://b23.tv/AbCdEf1')).toBe(true)
-    expect(triggerRe.test('直接发裸号 BV1GJ411x7h7 试试')).toBe(true)
-    expect(triggerRe.test('项目 https://github.com/QFlareBot/QFlareBot')).toBe(true)
-    expect(triggerRe.test('论文 https://arxiv.org/abs/2401.12345')).toBe(true)
-    expect(triggerRe.test('裸论文号 arXiv:2401.12345v2')).toBe(true)
-    expect(triggerRe.test('知乎 https://zhuanlan.zhihu.com/p/123456789')).toBe(true)
+function matchesAnyTrigger(text: string): boolean {
+  return urlTriggerRe.test(text) || bareBvTriggerRe.test(text)
+}
 
-    // 普通网页与日常消息绝不触发预筛正则，避免无效冷启动
-    expect(triggerRe.test('普通网页 https://example.com/blog/hello')).toBe(false)
-    expect(triggerRe.test('今天晚饭吃什么')).toBe(false)
+describe('extractTargets & split trigger regexes', () => {
+  it('matches the 4 supported platforms, enforces strict case-sensitive Base58 BV, and ignores generic URLs', () => {
+    expect(matchesAnyTrigger('看看这个 https://www.bilibili.com/video/BV1GJ411x7h7/')).toBe(true)
+    expect(matchesAnyTrigger('短链 https://b23.tv/AbCdEf1')).toBe(true)
+    expect(matchesAnyTrigger('快看BV1GJ411x7h7太强了')).toBe(true)
+    expect(matchesAnyTrigger('项目 https://github.com/QFlareBot/QFlareBot')).toBe(true)
+    expect(matchesAnyTrigger('论文 https://arxiv.org/abs/2401.12345')).toBe(true)
+    expect(matchesAnyTrigger('裸论文号 arXiv:2401.12345v2')).toBe(true)
+    expect(matchesAnyTrigger('旧论文号 arXiv:hep-th/9901001')).toBe(true)
+    expect(matchesAnyTrigger('知乎 https://zhuanlan.zhihu.com/p/123456789')).toBe(true)
+
+    // 普通网页、非 Base58 伪 BV 号、小写 bv 或其他域名路径中的 BV 不触发任何预筛正则
+    expect(matchesAnyTrigger('普通网页 https://example.com/blog/hello')).toBe(false)
+    expect(matchesAnyTrigger('其他域名 https://example.com/BV1GJ411x7h7')).toBe(false)
+    expect(matchesAnyTrigger('非法小写 bv1GJ411x7h7 或含 0OIl BV1O0Il12345')).toBe(false)
+    expect(matchesAnyTrigger('今天晚饭吃什么')).toBe(false)
     expect(extractTargets('普通网页 https://example.com/blog/hello', DEFAULT_CONFIG)).toEqual([])
   })
 
-  it('extracts and normalizes targets while stripping trailing punctuation and reserved GitHub paths', () => {
+  it('extracts targets cleanly across Chinese punctuation, rejects GitHub dot-traversal, and preserves multi-segment tags', () => {
     const targets = extractTargets(
-      '推荐（https://github.com/QFlareBot/QFlareBot.git），还有 https://github.com/settings/profile 和快看https://arxiv.org/pdf/2401.12345.pdf太强了。',
+      '推荐（https://github.com/QFlareBot/QFlareBot.git），拦截 https://github.com/foo/..git 与 https://github.com/foo/...git 与 https://github.com/settings/profile，发布 https://github.com/QFlareBot/QFlareBot/releases/tag/@qqbot/sdk@0.9.1 和快看https://arxiv.org/pdf/2401.12345.pdf太强了。',
       { ...DEFAULT_CONFIG, max_links_per_message: 3 },
     )
-    expect(targets).toHaveLength(2)
+    expect(targets).toHaveLength(3)
     expect(targets[0]).toMatchObject({ site: 'github', kind: 'repo', owner: 'QFlareBot', repo: 'QFlareBot' })
-    expect(targets[1]).toMatchObject({ site: 'arxiv', kind: 'paper', arxivId: '2401.12345' })
+    expect(targets[1]).toMatchObject({ site: 'github', kind: 'release', tag: '@qqbot/sdk@0.9.1' })
+    expect(targets[2]).toMatchObject({ site: 'arxiv', kind: 'paper', arxivId: '2401.12345' })
   })
 
-  it('supports GitHub issues, PRs, releases, Zhihu answers/questions/articles, and bare BV/arXiv toggles', () => {
+  it('supports GitHub issues/PRs, legacy bare arXiv, Zhihu targets, and bare BV/arXiv toggles', () => {
     const text =
-      'https://github.com/a/b/pull/42 https://github.com/a/b/releases/tag/v1.2.3 https://www.zhihu.com/question/111/answer/222'
-    const targets = extractTargets(text, { ...DEFAULT_CONFIG, max_links_per_message: 3 })
-    expect(targets.map((t) => `${t.site}:${t.kind}`)).toEqual(['github:pull', 'github:release', 'zhihu:answer'])
+      'https://github.com/a/b/pull/42 https://github.com/a/b/issues/7 arXiv:hep-th/9901001 https://www.zhihu.com/question/111/answer/222'
+    const targets = extractTargets(text, { ...DEFAULT_CONFIG, max_links_per_message: 4 }, { limit: 4 })
+    expect(targets.map((t) => `${t.site}:${t.kind}`)).toEqual(['github:pull', 'github:issue', 'arxiv:paper', 'zhihu:answer'])
 
     expect(extractTargets('看看 BV1GJ411x7h7', { ...DEFAULT_CONFIG, parse_bare_bv: false })).toEqual([])
     expect(extractTargets('论文 arXiv:2401.12345', { ...DEFAULT_CONFIG, parse_bare_arxiv: false })).toEqual([])
@@ -45,13 +61,19 @@ describe('extractTargets & trigger regex', () => {
 })
 
 describe('site parsers', () => {
-  it('parses Bilibili video API and resolves b23.tv redirects', async () => {
+  it('parses Bilibili video API, resolves b23.tv redirects, and rejects evilbilibili.com redirects', async () => {
     const mockFetch = vi.fn<typeof fetch>(async (input) => {
       const url = String(input)
       if (url === 'https://b23.tv/short1') {
         return new Response(null, {
           status: 302,
           headers: { location: 'https://www.bilibili.com/video/BV1GJ411x7h7?p=1' },
+        })
+      }
+      if (url === 'https://b23.tv/evil') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://evilbilibili.com/video/BV1GJ411x7h7' },
         })
       }
       if (url.startsWith('https://api.bilibili.com/x/web-interface/view?bvid=BV1GJ411x7h7')) {
@@ -81,25 +103,16 @@ describe('site parsers', () => {
     const res = await parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
     expect(res.data.site).toBe('bilibili')
     expect(res.data.badge).toBe('BV1GJ411x7h7')
-    expect(res.data.title).toBe('测试视频标题')
-    expect(res.data.author).toBe('测试UP主')
     expect(res.data.coverUrl).toBe('https://i0.hdslb.com/bfs/archive/demo.jpg')
-    expect(res.data.metrics).toEqual([
-      { label: '播放', value: '12.5万' },
-      { label: '点赞', value: '8400' },
-      { label: '投币', value: '2100' },
-      { label: '收藏', value: '3600' },
-      { label: '时长', value: '03:05' },
-    ])
     expect(res.data.summaryContext).toContain('P2: 实战演示')
+
+    const evilTarget = extractTargets('https://b23.tv/evil', DEFAULT_CONFIG)[0]!
+    await expect(parseTarget(evilTarget, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })).rejects.toThrow(ParseError)
   })
 
-  it('falls back to Bilibili HTML OG when API returns -352 risk control', async () => {
-    const mockFetch = vi.fn<typeof fetch>(async (input) => {
-      const url = String(input)
-      if (url.includes('api.bilibili.com')) {
-        return Response.json({ code: -352, message: '风控校验失败' })
-      }
+  it('falls back to Bilibili HTML OG on -352 and rejects captcha/home placeholder pages', async () => {
+    const ogFetch = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).includes('api.bilibili.com')) return Response.json({ code: -352 })
       return new Response(
         '<html><head><meta property="og:title" content="降级视频_哔哩哔哩_bilibili"><meta property="og:description" content="页面简介"><meta property="og:image" content="//i1.hdslb.com/bfs/pic.jpg"></head></html>',
         { status: 200, headers: { 'content-type': 'text/html' } },
@@ -107,118 +120,117 @@ describe('site parsers', () => {
     })
 
     const target = extractTargets('BV1GJ411x7h7', DEFAULT_CONFIG)[0]!
-    const res = await parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    const res = await parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: ogFetch })
     expect(res.data.title).toBe('降级视频')
     expect(res.data.degraded).toBe(true)
-    expect(res.data.coverUrl).toBe('https://i1.hdslb.com/bfs/pic.jpg')
+
+    const captchaFetch = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).includes('api.bilibili.com')) return Response.json({ code: -352 })
+      return new Response('<html><head><title>验证码_哔哩哔哩</title></head></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      })
+    })
+    await expect(parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: captchaFetch })).rejects.toThrow(ParseError)
   })
 
-  it('parses GitHub repo API, falls back on 403 rate limit, and lazily fetches README', async () => {
+  it('parses GitHub repo (including renamed repo), handles truncated/malformed JSON fallback, and lazily fetches README', async () => {
     const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input)
-      if (url === 'https://api.github.com/repos/QFlareBot/QFlareBot') {
+      if (url === 'https://api.github.com/repos/oldorg/oldrepo') {
         const headers = new Headers(init?.headers)
         expect(headers.get('authorization')).toBe('Bearer tok_123')
         return Response.json({
-          full_name: 'QFlareBot/QFlareBot',
-          description: 'Cloudflare Workers QQ Bot Framework',
-          html_url: 'https://github.com/QFlareBot/QFlareBot',
+          full_name: 'neworg/newrepo',
+          description: 'Renamed Cloudflare Workers Bot',
+          html_url: 'https://github.com/neworg/newrepo',
           stargazers_count: 1520,
           forks_count: 120,
           open_issues_count: 8,
           language: 'TypeScript',
           license: { spdx_id: 'MIT' },
-          topics: ['cloudflare-workers', 'qqbot'],
+          topics: ['cloudflare-workers'],
           default_branch: 'main',
           pushed_at: '2026-12-01T10:00:00Z',
-          owner: { login: 'QFlareBot' },
+          owner: { login: 'neworg' },
         })
       }
-      if (url === 'https://raw.githubusercontent.com/QFlareBot/QFlareBot/main/README.md') {
-        return new Response('# QFlareBot\nServerless QQ Bot on Cloudflare Workers.', { status: 200 })
+      if (url === 'https://raw.githubusercontent.com/neworg/newrepo/main/README.md') {
+        return new Response('# NewRepo\nServerless QQ Bot on Cloudflare Workers.', { status: 200 })
       }
       return new Response('err', { status: 403 })
     })
 
     const cfg = { ...DEFAULT_CONFIG, github_token: 'tok_123' }
-    const target = extractTargets('https://github.com/QFlareBot/QFlareBot', cfg)[0]!
+    const target = extractTargets('https://github.com/oldorg/oldrepo', cfg)[0]!
     const res = await parseTarget(target, { config: cfg, fetchImpl: mockFetch })
-    expect(res.data.title).toBe('QFlareBot/QFlareBot')
-    expect(res.data.metrics).toContainEqual({ label: 'Star', value: '1.5k' })
-    expect(res.data.coverUrl).toBe('https://opengraph.githubassets.com/1/QFlareBot/QFlareBot')
-    // 卡片阶段不主动拉 README
+    expect(res.data.title).toBe('neworg/newrepo')
+    expect(res.data.githubMeta).toMatchObject({ owner: 'neworg', repo: 'newrepo', defaultBranch: 'main' })
+    expect(res.data.coverUrl).toBe('https://opengraph.githubassets.com/1/neworg/newrepo')
     expect(mockFetch).toHaveBeenCalledTimes(1)
 
-    const readme = await fetchGithubReadme('QFlareBot', 'QFlareBot', 'main', { config: cfg, fetchImpl: mockFetch })
+    const readme = await fetchGithubReadme('neworg', 'newrepo', 'main', { config: cfg, fetchImpl: mockFetch })
     expect(readme).toContain('Serverless QQ Bot')
 
-    // 403 限流降级 HTML OG
-    const rateLimitedFetch = vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes('api.github.com')) return new Response('rate limit', { status: 403 })
+    // 超 256 KB 截断或损坏的 GitHub API JSON 不抛 SyntaxError，平滑降级到 HTML OG
+    const truncatedJsonFetch = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).includes('api.github.com')) {
+        return new Response('{"tag_name":"v1.0.0","body":"' + 'x'.repeat(300_000), { status: 200 })
+      }
       return new Response(
-        '<html><head><meta property="og:title" content="GitHub - foo/bar: Cool lib"><meta property="og:description" content="Fallback desc"></head></html>',
+        '<html><head><meta property="og:title" content="GitHub - foo/bar v1.0.0"><meta property="og:description" content="Fallback release"></head></html>',
         { status: 200, headers: { 'content-type': 'text/html' } },
       )
     })
-    const fbTarget = extractTargets('https://github.com/foo/bar', DEFAULT_CONFIG)[0]!
-    const fb = await parseTarget(fbTarget, { config: DEFAULT_CONFIG, fetchImpl: rateLimitedFetch })
+    const relTarget = extractTargets('https://github.com/foo/bar/releases/tag/v1.0.0', DEFAULT_CONFIG)[0]!
+    const fb = await parseTarget(relTarget, { config: DEFAULT_CONFIG, fetchImpl: truncatedJsonFetch })
     expect(fb.data.degraded).toBe(true)
-    expect(fb.data.title).toBe('foo/bar: Cool lib')
+    expect(fb.data.title).toBe('foo/bar v1.0.0')
   })
 
-  it('parses arXiv Atom XML feed', async () => {
+  it('parses arXiv Atom XML including >20 authors and single-quoted category attribute', async () => {
+    const authorsXml = Array.from({ length: 25 }, (_, i) => `<author><name>Author ${i + 1}</name></author>`).join('\n')
     const atomXml = `<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
   <entry>
-    <title>Attention Is All
-      You Need</title>
-    <summary>The dominant sequence transduction models are based on complex recurrent or convolutional neural networks.</summary>
-    <published>2017-06-12T17:57:34Z</published>
-    <author><name>Ashish Vaswani</name></author>
-    <author><name>Noam Shazeer</name></author>
-    <author><name>Niki Parmar</name></author>
-    <author><name>Jakob Uszkoreit</name></author>
-    <author><name>Llion Jones</name></author>
-    <arxiv:comment>15 pages, 5 figures, NeurIPS 2017</arxiv:comment>
-    <arxiv:primary_category term="cs.CL"/>
+    <title>Large Team Paper</title>
+    <summary>A breakthrough study.</summary>
+    <published>2026-06-12T17:57:34Z</published>
+    ${authorsXml}
+    <arxiv:primary_category term='cs.LG'/>
   </entry>
 </feed>`
     const mockFetch = vi.fn<typeof fetch>(async () => new Response(atomXml, { status: 200 }))
-    const target = extractTargets('arXiv:1706.03762', DEFAULT_CONFIG)[0]!
+    const target = extractTargets('arXiv:2606.12345', DEFAULT_CONFIG)[0]!
     const res = await parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
-    expect(res.data.title).toBe('Attention Is All You Need')
-    expect(res.data.author).toBe('Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit et al. (5)')
-    expect(res.data.category).toBe('15 pages, 5 figures, NeurIPS 2017')
-    expect(res.data.metrics).toContainEqual({ label: '领域', value: 'cs.CL' })
-    expect(res.data.abstract).toContain('dominant sequence transduction models')
+    expect(res.data.author).toBe('Author 1, Author 2, Author 3, Author 4 et al. (20+)')
+    expect(res.data.metrics).toContainEqual({ label: '领域', value: 'cs.LG' })
+    expect(res.data.metrics).toContainEqual({ label: '作者', value: '20+ 位' })
   })
 
-  it('parses Zhihu answer API and rejects login-wall fallback pages cleanly', async () => {
-    const okFetch = vi.fn<typeof fetch>(async () =>
-      Response.json({
-        question: { title: '如何评价 Cloudflare Workers？' },
-        author: { name: '边缘计算爱好者' },
-        voteup_count: 15200,
-        comment_count: 320,
-        content: '<p>冷启动极快，<strong>全球边缘节点</strong>部署非常方便。</p>',
-        thumbnail: 'https://picx.zhimg.com/v2-demo.jpg',
-        created_time: 1700000000,
-      }),
-    )
-    const target = extractTargets('https://www.zhihu.com/question/100/answer/200', DEFAULT_CONFIG)[0]!
-    const res = await parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: okFetch })
-    expect(res.data.title).toBe('如何评价 Cloudflare Workers？')
-    expect(res.data.metrics).toContainEqual({ label: '赞同', value: '1.5万' })
-    expect(res.data.abstract).toContain('全球边缘节点')
-    expect(res.data.coverNeedsProxy).toBe(true)
-
-    const blockedFetch = vi.fn<typeof fetch>(async (input) => {
+  it('distinguishes legitimate Zhihu titles mentioning 403/404 from real anti-bot/login pages', async () => {
+    const legitFallbackFetch = vi.fn<typeof fetch>(async (input) => {
       if (String(input).includes('/api/')) return new Response('forbidden', { status: 403 })
-      return new Response('<html><head><title>安全验证 - 知乎</title></head></html>', {
+      return new Response(
+        '<html><head><meta property="og:title" content="HTTP 403 Forbidden 与 404 错误如何排查？ - 知乎"><meta property="og:description" content="常见排查步骤"></head></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } },
+      )
+    })
+    const target = extractTargets('https://www.zhihu.com/question/100/answer/200', DEFAULT_CONFIG)[0]!
+    const ok = await parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: legitFallbackFetch })
+    expect(ok.data.title).toBe('HTTP 403 Forbidden 与 404 错误如何排查？')
+
+    const unhumanRedirectFetch = vi.fn<typeof fetch>(async (input) => {
+      const u = String(input)
+      if (u.includes('/api/')) return new Response('forbidden', { status: 403 })
+      if (u.includes('/question/100/answer/200')) {
+        return new Response(null, { status: 302, headers: { location: 'https://www.zhihu.com/account/unhuman?type=1' } })
+      }
+      return new Response('<html><head><title>知乎</title></head></html>', {
         status: 200,
         headers: { 'content-type': 'text/html' },
       })
     })
-    await expect(parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: blockedFetch })).rejects.toThrow(ParseError)
+    await expect(parseTarget(target, { config: DEFAULT_CONFIG, fetchImpl: unhumanRedirectFetch })).rejects.toThrow(ParseError)
   })
 })

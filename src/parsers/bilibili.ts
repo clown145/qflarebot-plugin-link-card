@@ -1,7 +1,13 @@
 import { clipText, extractPageMeta, formatDuration, formatZhCount, normalizeSingleLine } from '../html.js'
 import { fetchSafeText, resolveSafeRedirect } from '../http.js'
-import type { ExtractedTarget, MetricItem, ParsedLinkData, ParseRuntimeOptions } from './types.js'
-import { ParseError } from './types.js'
+import {
+  computeRemainingTimeout,
+  ParseError,
+  type ExtractedTarget,
+  type MetricItem,
+  type ParsedLinkData,
+  type ParseRuntimeOptions,
+} from './types.js'
 
 interface BiliViewResponse {
   code?: number
@@ -45,7 +51,7 @@ function extractVideoIdFromUrl(url: string): { bvid?: string; aid?: string } | n
   try {
     const parsed = new URL(url)
     const host = parsed.hostname.toLowerCase()
-    if (!host.endsWith('bilibili.com')) return null
+    if (host !== 'bilibili.com' && !host.endsWith('.bilibili.com')) return null
     const bv = /\/video\/(BV[0-9A-Za-z]{10})(?:\/|$)/i.exec(parsed.pathname)
     if (bv) return { bvid: `BV${bv[1]!.slice(2)}` }
     const av = /\/video\/av(\d+)(?:\/|$)/i.exec(parsed.pathname)
@@ -56,6 +62,23 @@ function extractVideoIdFromUrl(url: string): { bvid?: string; aid?: string } | n
   }
 }
 
+function isBilibiliInvalidPage(title: string | undefined, finalUrl: string): boolean {
+  try {
+    const path = new URL(finalUrl).pathname.toLowerCase()
+    if (path === '/404' || path.startsWith('/404/')) return true
+  } catch {
+    return true
+  }
+  if (!title) return true
+  const t = title.trim()
+  return (
+    t.length === 0 ||
+    /^(?:哔哩哔哩|bilibili)$/i.test(t) ||
+    /干杯~-bilibili/i.test(t) ||
+    /视频去哪了呢|出错啦|安全验证|验证码/i.test(t)
+  )
+}
+
 export async function parseBilibili(
   target: Extract<ExtractedTarget, { site: 'bilibili' }>,
   options: ParseRuntimeOptions,
@@ -64,8 +87,11 @@ export async function parseBilibili(
   let aid = target.kind === 'video' ? target.aid : undefined
 
   if (target.kind === 'short') {
+    const redirectTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline, 5000)
+    if (redirectTimeout <= 0) throw new ParseError('upstream', '解析时间预算已耗尽')
     const resolved = await resolveSafeRedirect(target.rawUrl, {
-      timeoutMs: Math.min(options.config.request_timeout_ms, 6000),
+      timeoutMs: redirectTimeout,
+      allowHttp: false,
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     })
@@ -87,15 +113,19 @@ export async function parseBilibili(
 
   const query = bvid ? `bvid=${encodeURIComponent(bvid)}` : `aid=${encodeURIComponent(aid ?? '')}`
   const apiUrl = `https://api.bilibili.com/x/web-interface/view?${query}`
+  const apiTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline)
+  if (apiTimeout <= 0) throw new ParseError('upstream', '解析时间预算已耗尽')
+
   const res = await fetchSafeText(apiUrl, {
-    timeoutMs: options.config.request_timeout_ms,
-    maxBytes: 128 * 1024,
+    timeoutMs: apiTimeout,
+    maxBytes: 256 * 1024,
+    allowHttp: false,
     headers,
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   })
 
-  if (res.ok) {
+  if (res.ok && !res.truncated) {
     try {
       const json = JSON.parse(res.text) as BiliViewResponse
       const d = json.data
@@ -152,12 +182,16 @@ export async function parseBilibili(
     }
   }
 
-  // API 被风控（如 -352 / 412）时降级抓取视频页面 OG Meta
+  // API 被风控（如 -352 / 412）或响应超限时降级抓取视频页面 OG Meta
+  const fallbackTimeout = computeRemainingTimeout(options.config.request_timeout_ms, options.deadline, 6000)
+  if (fallbackTimeout <= 0) throw new ParseError('blocked', 'B 站接口受限且剩余时间不足')
+
   const fallbackId = bvid ?? `av${aid ?? ''}`
   const pageUrl = `https://www.bilibili.com/video/${fallbackId}`
   const htmlRes = await fetchSafeText(pageUrl, {
-    timeoutMs: options.config.request_timeout_ms,
+    timeoutMs: fallbackTimeout,
     maxBytes: 128 * 1024,
+    allowHttp: false,
     headers: {
       accept: 'text/html,application/xhtml+xml',
       referer: 'https://www.bilibili.com/',
@@ -173,8 +207,8 @@ export async function parseBilibili(
 
   const meta = extractPageMeta(htmlRes.text)
   const rawTitle = meta.title?.replace(/_哔哩哔哩_bilibili$/i, '').trim()
-  if (!rawTitle || /视频去哪了呢|出错啦/i.test(rawTitle)) {
-    throw new ParseError('not_found', '未能获取该 B 站视频信息')
+  if (isBilibiliInvalidPage(rawTitle, htmlRes.url)) {
+    throw new ParseError('blocked', '未能获取该 B 站视频信息（可能不存在或触发验证码风控）')
   }
 
   const coverUrl = upgradeHttps(meta.image)
@@ -184,7 +218,7 @@ export async function parseBilibili(
     badge: fallbackId,
     canonicalUrl: pageUrl,
     canonicalKey: `bilibili:${fallbackId}`,
-    title: normalizeSingleLine(rawTitle, 140),
+    title: normalizeSingleLine(rawTitle!, 140),
     ...(meta.author ? { author: normalizeSingleLine(meta.author, 60) } : {}),
     metrics: [],
     ...(meta.description ? { abstract: clipText(meta.description, 1000) } : {}),
