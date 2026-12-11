@@ -11,25 +11,48 @@ export interface LLMChatMessage {
   content: string
 }
 
+export type LLMReasoningEffort = 'minimal' | 'low' | 'medium' | 'high'
+
 export interface LLMChatRequest {
   model?: string
   messages: LLMChatMessage[]
   temperature?: number
   max_tokens?: number
+  reasoning_effort?: LLMReasoningEffort
   timeout_ms?: number
   signal?: AbortSignal
+  extra_body?: Record<string, unknown>
+}
+
+export interface LLMUsage {
+  input_tokens?: number
+  output_tokens?: number
+  total_tokens?: number
 }
 
 export interface LLMChatResult {
   text: string
+  reasoning?: string
+  finish_reason?: 'stop' | 'length' | 'tool_calls' | 'content_filter' | 'other'
   alias: string
   provider: string
   model: string
+  usage?: LLMUsage
   latency_ms: number
+}
+
+export interface LLMResolvedModel {
+  alias: string
+  provider: string
+  model: string
+  source?: 'provider' | 'workers-ai'
+  capabilities?: string[]
+  reasoning_effort?: LLMReasoningEffort
 }
 
 export interface LLMService {
   readonly contractVersion?: number
+  resolve?(alias?: string, opts?: { kind?: 'chat' }): Promise<LLMResolvedModel>
   chat(req: LLMChatRequest): Promise<LLMChatResult>
 }
 

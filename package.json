@@ -1,6 +1,6 @@
 {
   "name": "qflarebot-plugin-link-card",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "智能链接解析卡片（B 站 / GitHub / arXiv / 知乎），底部内嵌按需 AI 总结回调按钮，不点零费用，支持 Agent 工具",
   "license": "MIT",
   "type": "module",

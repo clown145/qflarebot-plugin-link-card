@@ -2,7 +2,16 @@ import type { InteractionCode, PluginContext, Session } from '@qqbot/sdk'
 import { buildSummaryMessage, replySmart } from './card.js'
 import type { Config } from './config.js'
 import { clipText, sanitizeSummaryForQQ } from './html.js'
-import { describeLLMError, getOptionalLLM, type LLMChatMessage } from './llm-contract.js'
+import {
+  describeLLMError,
+  getOptionalLLM,
+  type LLMChatMessage,
+  type LLMChatRequest,
+  type LLMChatResult,
+  type LLMReasoningEffort,
+  type LLMResolvedModel,
+  type LLMService,
+} from './llm-contract.js'
 import { fetchGithubReadme, type ParsedLinkData } from './parsers/index.js'
 import {
   acquireSummaryLock,
@@ -17,9 +26,61 @@ import {
 
 /** 同会话同卡片刚发过总结时的防连点窗口（30 秒），避免群友连续点击刷屏 */
 const SESSION_SUMMARY_DEDUPE_MS = 30_000
-/** 单次事件后台预算 30 秒，总结链路默认留出 6 秒安全余量 */
-const TOTAL_SUMMARY_BUDGET_MS = 24_000
-const MAX_LLM_TIMEOUT_MS = 18_000
+/** 单次事件后台预算 30 秒，总结链路默认留出 5 秒安全余量 */
+const TOTAL_SUMMARY_BUDGET_MS = 25_000
+const MAX_LLM_TIMEOUT_MS = 22_000
+/** Workers AI 上支持通过 chat_template_kwargs.enable_thinking 关闭思考的模型族 */
+const WORKERS_AI_NO_THINK_RE = /gemma-4|qwen3|kimi-k2|glm-4\.7|nemotron-3/i
+/** 常见思考/推理模型族（思考 token 与正文共享 max_tokens 配额） */
+const THINKING_MODEL_RE = /gemma-4|qwen3|qwq|deepseek-r1|gpt-oss|kimi-k2|glm-4\.7|nemotron-3|\bo[134](?:-|\b)|gemini-2\.5|gemini-3/i
+
+interface ThinkingTuning {
+  isThinking: boolean
+  reasoningEffort?: LLMReasoningEffort
+  extraBody?: Record<string, unknown>
+}
+
+function planThinkingTuning(resolved: LLMResolvedModel | null): ThinkingTuning {
+  if (!resolved) return { isThinking: false }
+  const modelId = resolved.model || ''
+  const hasReasoningCap = Boolean(resolved.capabilities?.includes('reasoning'))
+  const isThinking = hasReasoningCap || resolved.reasoning_effort !== undefined || THINKING_MODEL_RE.test(modelId)
+  if (!isThinking) return { isThinking: false }
+
+  if (resolved.source === 'workers-ai') {
+    if (WORKERS_AI_NO_THINK_RE.test(modelId)) {
+      return {
+        isThinking: true,
+        extraBody: { chat_template_kwargs: { enable_thinking: false } },
+      }
+    }
+    return { isThinking: true }
+  }
+
+  // 外部供应商：Gemini 2.5/3.x 与 Claude 在 llm 插件内原生安全支持 minimal；其他显式配了思考等级的模型降到 low
+  if (/gemini-2\.5|gemini-3|claude/i.test(modelId)) {
+    return { isThinking: true, reasoningEffort: 'minimal' }
+  }
+  if (resolved.reasoning_effort !== undefined && resolved.reasoning_effort !== 'minimal') {
+    return { isThinking: true, reasoningEffort: 'low' }
+  }
+  return { isThinking: true }
+}
+
+function getErrorCode(err: unknown): string | undefined {
+  return typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+    ? (err as { code: string }).code
+    : undefined
+}
+
+async function resolveTargetModel(llm: LLMService, alias: string): Promise<LLMResolvedModel | null> {
+  if (typeof llm.resolve !== 'function') return null
+  try {
+    return await llm.resolve(alias || undefined, { kind: 'chat' })
+  } catch {
+    return null
+  }
+}
 
 function buildSystemPrompt(data: ParsedLinkData, extraPrompt: string): string {
   const siteRule =
@@ -200,17 +261,69 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
       throw Object.assign(new Error('剩余处理时间不足'), { code: 'timeout' })
     }
 
-    const result = await llm.chat({
+    const resolvedModel = await resolveTargetModel(llm, config.llm_model)
+    const tuning = planThinkingTuning(resolvedModel)
+    // 思考模型（未能显式关闭思考时）至少保证 1500 tokens 余量，避免老配置 500 tokens 全耗在思考阶段导致空文本
+    const effectiveMaxTokens =
+      tuning.isThinking && !tuning.extraBody && tuning.reasoningEffort !== 'minimal'
+        ? Math.min(4096, Math.max(config.summary_max_tokens, 1500))
+        : config.summary_max_tokens
+
+    const baseReq: LLMChatRequest = {
       ...(config.llm_model ? { model: config.llm_model } : {}),
       messages,
       temperature: 0.3,
-      max_tokens: config.summary_max_tokens,
+      max_tokens: effectiveMaxTokens,
       timeout_ms: Math.min(MAX_LLM_TIMEOUT_MS, remainingMs),
       ...(options.signal ? { signal: options.signal } : {}),
-    })
+    }
+
+    const tunedReq: LLMChatRequest = {
+      ...baseReq,
+      ...(tuning.reasoningEffort ? { reasoning_effort: tuning.reasoningEffort } : {}),
+      ...(tuning.extraBody ? { extra_body: tuning.extraBody } : {}),
+    }
+
+    let result: LLMChatResult
+    let usedMaxTokens = effectiveMaxTokens
+    try {
+      result = await llm.chat(tunedReq)
+    } catch (firstErr) {
+      // 少数严格网关或特定模型 schema 若拒绝 chat_template_kwargs / reasoning_effort（bad_request），自动去掉扩展参数重试一次
+      const retryRemaining = deadline - Date.now()
+      if ((tuning.extraBody || tuning.reasoningEffort) && getErrorCode(firstErr) === 'bad_request' && retryRemaining >= 6_000) {
+        usedMaxTokens = Math.min(4096, Math.max(config.summary_max_tokens, 1500))
+        ctx.logger.warn('AI 总结思考调节参数被上游拒绝，回退标准请求重试', {
+          cardId,
+          model: resolvedModel?.model ?? config.llm_model,
+          error: firstErr instanceof Error ? firstErr.message : String(firstErr),
+        })
+        result = await llm.chat({
+          ...baseReq,
+          max_tokens: usedMaxTokens,
+          timeout_ms: Math.min(MAX_LLM_TIMEOUT_MS, retryRemaining),
+        })
+      } else {
+        throw firstErr
+      }
+    }
 
     const summaryText = sanitizeSummaryForQQ(result.text ?? '')
     if (!summaryText) {
+      ctx.logger.warn('AI 总结模型返回空文本', {
+        cardId,
+        site: card.data.site,
+        alias: result.alias,
+        model: result.model,
+        finishReason: result.finish_reason ?? '',
+        hasReasoning: Boolean(result.reasoning),
+        outputTokens: result.usage?.output_tokens ?? 0,
+      })
+      if (result.finish_reason === 'length') {
+        throw new Error(
+          `模型在思考阶段耗尽了输出配额（max_tokens=${usedMaxTokens}），建议调大「AI 总结输出 Token 上限」或改用更快的非思考模型`,
+        )
+      }
       throw new Error('模型未返回有效文本')
     }
 

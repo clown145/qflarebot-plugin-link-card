@@ -671,4 +671,92 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
     const purged = await purgeExpiredRecords(ctx.db, now + 20 * 60_000)
     expect(purged.cards).toBe(1)
   })
+
+  it('tunes thinking models for fast summaries, retries on bad_request, and reports length exhaustion clearly', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(
+          `<feed><entry><title>Thinking Test Paper</title><summary>Abstract for thinking test.</summary><published>2026-08-01T00:00:00Z</published><author><name>Alice</name></author></entry></feed>`,
+          { status: 200 },
+        ),
+    )
+
+    // 1) Workers AI qwen3：自动带 chat_template_kwargs.enable_thinking=false；若上游 400 拒绝则自动回退重试并抬高 max_tokens
+    let callCount = 0
+    const qwenChat = vi.fn<LLMService['chat']>(async (req) => {
+      callCount += 1
+      if (callCount === 1) {
+        expect(req.extra_body).toEqual({ chat_template_kwargs: { enable_thinking: false } })
+        throw Object.assign(new Error('unknown field chat_template_kwargs'), { code: 'bad_request' })
+      }
+      expect(req.extra_body).toBeUndefined()
+      expect(req.max_tokens).toBeGreaterThanOrEqual(1500)
+      return {
+        text: '- 回退重试总结成功',
+        alias: 'qwen3',
+        provider: 'workers-ai',
+        model: '@cf/qwen/qwen3.8-27b',
+        latency_ms: 800,
+      }
+    })
+    const qwenLlm: LLMService = {
+      resolve: async () => ({
+        alias: 'qwen3',
+        provider: 'workers-ai',
+        model: '@cf/qwen/qwen3.8-27b',
+        source: 'workers-ai',
+        capabilities: ['text', 'reasoning'],
+      }),
+      chat: qwenChat,
+    }
+    const ctx1 = createMockContext(plugin, {
+      db: createMemoryD1(),
+      services: { llm: qwenLlm },
+      config: { ...DEFAULT_CONFIG, summary_max_tokens: 500, summary_cooldown_seconds: 0 },
+    })
+    await initStore(ctx1.db)
+
+    const s1 = await runCommand(plugin, 'link', 'https://arxiv.org/abs/2608.00001', { ctx: ctx1 })
+    const cardId1 = findButton(s1.replies[0], SUMMARY_BUTTON_ID)!.action.data!
+    const b1 = await runButton(plugin, SUMMARY_BUTTON_ID, cardId1, { ctx: ctx1 })
+    expect(qwenChat).toHaveBeenCalledTimes(2)
+    expect(getMarkdown(b1.session.replies[0])).toContain('回退重试总结成功')
+
+    // 2) Gemini 3.x：自动传 reasoning_effort: 'minimal'；当思考仍耗尽 max_tokens 且返回空文本时给出明确提示
+    const geminiChat = vi.fn<LLMService['chat']>(async (req) => {
+      expect(req.reasoning_effort).toBe('minimal')
+      return {
+        text: '',
+        reasoning: 'long thinking...',
+        finish_reason: 'length',
+        alias: 'gem3',
+        provider: 'gemini',
+        model: 'gemini-3.8-flash-high',
+        latency_ms: 900,
+      }
+    })
+    const ctx2 = createMockContext(plugin, {
+      db: createMemoryD1(),
+      services: {
+        llm: {
+          resolve: async () => ({
+            alias: 'gem3',
+            provider: 'gemini',
+            model: 'gemini-3.8-flash-high',
+            source: 'provider',
+            capabilities: ['text', 'reasoning'],
+            reasoning_effort: 'high',
+          }),
+          chat: geminiChat,
+        },
+      },
+      config: { ...DEFAULT_CONFIG, summary_cooldown_seconds: 0 },
+    })
+    await initStore(ctx2.db)
+
+    const s2 = await runCommand(plugin, 'link', 'https://arxiv.org/abs/2608.00002', { ctx: ctx2 })
+    const cardId2 = findButton(s2.replies[0], SUMMARY_BUTTON_ID)!.action.data!
+    const b2 = await runButton(plugin, SUMMARY_BUTTON_ID, cardId2, { ctx: ctx2 })
+    expect(b2.session.replies[0]).toContain('思考阶段耗尽了输出配额')
+  })
 })

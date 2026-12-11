@@ -69,6 +69,51 @@ function tryParseJson<T>(text: string, truncated: boolean): T | null {
   }
 }
 
+interface GithubHtmlSignals {
+  stars?: number
+  forks?: number
+  topics: string[]
+  defaultBranch?: string
+}
+
+/**
+ * 从 GitHub 仓库 HTML 内嵌的 React JSON 元数据中提取 Star / Fork / Topics / 默认分支。
+ * 严格锚定 `"stargazersPath":"/<owner>/<repo>/stargazers"` 附近窗口，避免误匹配 README 正文文本。
+ */
+function extractGithubRepoHtmlSignals(html: string, owner: string, repo: string): GithubHtmlSignals {
+  const out: GithubHtmlSignals = { topics: [] }
+  const needle = `"stargazersPath":"/${owner}/${repo}/stargazers"`.toLowerCase()
+  const anchorIdx = html.toLowerCase().indexOf(needle)
+  if (anchorIdx !== -1) {
+    const windowStr = html.slice(Math.max(0, anchorIdx - 1200), Math.min(html.length, anchorIdx + 400))
+    const starMatch = /"stargazerCount"\s*:\s*(\d+)/.exec(windowStr)
+    const forkMatch = /"forksCount"\s*:\s*(\d+)/.exec(windowStr)
+    if (starMatch?.[1]) out.stars = Number(starMatch[1])
+    if (forkMatch?.[1]) out.forks = Number(forkMatch[1])
+
+    const topicsBlock = /"topics"\s*:\s*\[([^\]]{1,1200})\]/.exec(windowStr)?.[1]
+    if (topicsBlock) {
+      const nameRe = /"name"\s*:\s*"([A-Za-z0-9._-]{1,50})"/g
+      let m: RegExpExecArray | null
+      while ((m = nameRe.exec(topicsBlock)) !== null) {
+        if (m[1] && !out.topics.includes(m[1])) {
+          out.topics.push(m[1])
+          if (out.topics.length >= 5) break
+        }
+      }
+    }
+  }
+  const branchMatch = /"defaultBranch"\s*:\s*"([A-Za-z0-9._/-]{1,80})"/.exec(html)
+  if (branchMatch?.[1] && !branchMatch[1].includes('..')) {
+    out.defaultBranch = branchMatch[1]
+  }
+  return out
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 async function fallbackGithubHtml(
   target: Extract<ExtractedTarget, { site: 'github' }>,
   options: ParseRuntimeOptions,
@@ -78,7 +123,7 @@ async function fallbackGithubHtml(
 
   const res = await fetchSafeText(target.rawUrl, {
     timeoutMs,
-    maxBytes: 128 * 1024,
+    maxBytes: 256 * 1024,
     allowHttp: false,
     headers: { accept: 'text/html,application/xhtml+xml' },
     ...(options.signal ? { signal: options.signal } : {}),
@@ -90,10 +135,48 @@ async function fallbackGithubHtml(
   }
   const meta = extractPageMeta(res.text)
   const fullName = `${target.owner}/${target.repo}`
-  const title = meta.title ? meta.title.replace(/^GitHub\s*-\s*/i, '').trim() : fullName
+  const fullNameRe = escapeRegExp(fullName)
+
+  const rawTitle = meta.title ? meta.title.replace(/^GitHub\s*-\s*/i, '').trim() : fullName
+  let title = rawTitle
+  let description = meta.description?.trim()
+  if (description) {
+    description = description.replace(new RegExp(`\\s*-\\s*${fullNameRe}$`, 'i'), '').trim()
+    if (/^Contribute to\s+.+\s+development by creating an account on GitHub\.?$/i.test(description)) {
+      description = undefined
+    }
+  }
+
+  const metrics: MetricItem[] = []
+  let category: string | undefined
+  let defaultBranch: string | undefined
+
+  if (target.kind === 'repo') {
+    const repoTitleMatch = new RegExp(`^${fullNameRe}(?:\\s*:\\s*(.+))?$`, 'i').exec(rawTitle)
+    if (repoTitleMatch) {
+      title = fullName
+      if (!description && repoTitleMatch[1]?.trim()) {
+        description = repoTitleMatch[1].trim()
+      }
+    }
+    const signals = extractGithubRepoHtmlSignals(res.text, target.owner, target.repo)
+    const stars = formatCompactCount(signals.stars)
+    const forks = formatCompactCount(signals.forks)
+    if (stars) metrics.push({ label: 'Star', value: stars })
+    if (forks) metrics.push({ label: 'Fork', value: forks })
+    if (signals.topics.length > 0) category = signals.topics.join(' / ')
+    defaultBranch = signals.defaultBranch
+  } else {
+    title = rawTitle
+      .replace(new RegExp(`\\s*·\\s*(?:Issue|Pull Request)\\s*#\\d+\\s*·\\s*${fullNameRe}$`, 'i'), '')
+      .replace(new RegExp(`\\s*·\\s*Release\\s+[^·]+·\\s*${fullNameRe}$`, 'i'), '')
+      .replace(new RegExp(`\\s*·\\s*${fullNameRe}$`, 'i'), '')
+      .trim() || rawTitle
+  }
+
   const coverUrl = meta.image?.startsWith('https://')
     ? meta.image
-    : `https://opengraph.githubassets.com/1/${target.owner}/${target.repo}`
+    : `https://opengraph.githubassets.com/1/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}`
 
   return {
     site: 'github',
@@ -107,9 +190,16 @@ async function fallbackGithubHtml(
     canonicalUrl: target.rawUrl,
     canonicalKey: target.dedupeKey,
     title: normalizeSingleLine(title, 140),
-    metrics: [],
-    ...(meta.description ? { abstract: clipText(meta.description, 1000) } : {}),
-    githubMeta: { owner: target.owner, repo: target.repo, kind: target.kind },
+    ...(target.kind === 'repo' ? { author: target.owner } : {}),
+    ...(category ? { category } : {}),
+    metrics,
+    ...(description ? { abstract: clipText(description, 1000) } : {}),
+    githubMeta: {
+      owner: target.owner,
+      repo: target.repo,
+      kind: target.kind,
+      ...(defaultBranch ? { defaultBranch } : {}),
+    },
     coverUrl,
     degraded: true,
   }

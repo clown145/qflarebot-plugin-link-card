@@ -230,6 +230,33 @@ describe('site parsers', () => {
     const fb = await parseTarget(relTarget, { config: DEFAULT_CONFIG, fetchImpl: truncatedJsonFetch })
     expect(fb.data.degraded).toBe(true)
     expect(fb.data.title).toBe('foo/bar v1.0.0')
+
+    // GitHub API 403 限流时，仓库 HTML 兜底应提取 Star/Fork/Topics/defaultBranch 并去重标题与描述
+    const repoHtmlFallbackFetch = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).includes('api.github.com')) {
+        return new Response('rate limit exceeded', { status: 403 })
+      }
+      return new Response(
+        `<html><head>
+          <meta property="og:title" content="GitHub - QFlareBot/QFlareBot: 运行在 Cloudflare Workers 上的 QQ 机器人框架">
+          <meta property="og:description" content="运行在 Cloudflare Workers 上的 QQ 机器人框架 - QFlareBot/QFlareBot">
+          <meta property="og:image" content="https://opengraph.githubassets.com/abc/QFlareBot/QFlareBot">
+        </head><body><script type="application/json">{"defaultBranch":"main","topics":[{"name":"cloudflare-workers"},{"name":"qqbot"}],"stargazerCount":17,"forksCount":20,"stargazersPath":"/QFlareBot/QFlareBot/stargazers"}</script></body></html>`,
+        { status: 200, headers: { 'content-type': 'text/html' } },
+      )
+    })
+    const ghRepoTarget = extractTargets('https://github.com/QFlareBot/QFlareBot', DEFAULT_CONFIG)[0]!
+    const ghFb = await parseTarget(ghRepoTarget, { config: DEFAULT_CONFIG, fetchImpl: repoHtmlFallbackFetch })
+    expect(ghFb.data.degraded).toBe(true)
+    expect(ghFb.data.title).toBe('QFlareBot/QFlareBot')
+    expect(ghFb.data.abstract).toBe('运行在 Cloudflare Workers 上的 QQ 机器人框架')
+    expect(ghFb.data.author).toBe('QFlareBot')
+    expect(ghFb.data.category).toBe('cloudflare-workers / qqbot')
+    expect(ghFb.data.metrics).toEqual([
+      { label: 'Star', value: '17' },
+      { label: 'Fork', value: '20' },
+    ])
+    expect(ghFb.data.githubMeta?.defaultBranch).toBe('main')
   })
 
   it('parses arXiv Atom XML including >20 authors and single-quoted category attribute', async () => {
