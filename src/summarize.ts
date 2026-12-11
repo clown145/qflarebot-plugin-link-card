@@ -1,0 +1,222 @@
+import type { InteractionCode, PluginContext, Session } from '@qqbot/sdk'
+import { buildSummaryMessage, replySmart } from './card.js'
+import type { Config } from './config.js'
+import { clipText, sanitizeSummaryForQQ } from './html.js'
+import { describeLLMError, getOptionalLLM, type LLMChatMessage } from './llm-contract.js'
+import { fetchGithubReadme, type ParsedLinkData } from './parsers/index.js'
+import {
+  acquireSummaryLock,
+  isCooldownActive,
+  loadCard,
+  releaseSummaryLock,
+  saveCardSummary,
+  setCooldown,
+  type StoredCard,
+  type SummaryMeta,
+} from './store.js'
+
+/** 同会话同卡片刚发过总结时的防连点窗口（30 秒），避免群友连续点击刷屏 */
+const SESSION_SUMMARY_DEDUPE_MS = 30_000
+/** 单次事件后台预算 30 秒，总结链路留出 6 秒安全余量 */
+const TOTAL_SUMMARY_BUDGET_MS = 24_000
+const MAX_LLM_TIMEOUT_MS = 18_000
+
+function buildSystemPrompt(data: ParsedLinkData, extraPrompt: string): string {
+  const siteRule =
+    data.site === 'arxiv'
+      ? '你正在总结一篇学术论文（arXiv）。请用中文分点输出：1) 研究问题与背景；2) 核心方法；3) 主要结论或亮点。保留关键专业术语，清晰准确。'
+      : data.site === 'github'
+        ? data.githubMeta?.kind === 'repo'
+          ? '你正在总结一个 GitHub 开源仓库。请用中文分点输出：1) 项目定位（一句话说清解决什么问题）；2) 核心特性与亮点；3) 技术栈与适用场景。'
+          : '你正在总结一条 GitHub Issue / PR / Release。请用中文分点输出：1) 背景或目标；2) 核心内容或改动；3) 当前状态与影响结论。'
+        : data.site === 'bilibili'
+          ? '你正在总结一个 B 站视频的文本信息（标题、UP主、简介、分P）。请用中文分点提炼视频核心主题与看点；只能依据提供的文本，绝不编造未给出的视频画面细节，若简介信息较少请如实说明。'
+          : '你正在总结一篇知乎回答、问题或专栏文章。请用中文分点提炼：1) 核心观点；2) 主要论据或要点；3) 一句话结论。'
+
+  const rules = [
+    siteRule,
+    '通用约束：使用精炼的中文 Markdown 列表，总字数控制在 300 字左右，不要输出开场白或套话，不要编造材料中不存在的事实，严禁输出任何 http:// 或 https:// 网址链接。',
+  ]
+  if (extraPrompt) {
+    rules.push(`附加风格要求：${extraPrompt}`)
+  }
+  return rules.join('\n')
+}
+
+function buildUserContent(data: ParsedLinkData, extraContext?: string): string {
+  const lines: string[] = [
+    `平台：${data.siteLabel}（${data.badge}）`,
+    `标题：${data.title}`,
+  ]
+  if (data.author) lines.push(`作者/UP主：${data.author}`)
+  if (data.category) lines.push(`分类/标签：${data.category}`)
+  if (data.publishedAt) lines.push(`发布时间：${data.publishedAt}`)
+  if (data.metrics.length > 0) {
+    lines.push(`指标：${data.metrics.map((m) => `${m.label} ${m.value}`).join('，')}`)
+  }
+  if (data.abstract) {
+    lines.push('', `摘要/简介：\n${clipText(data.abstract, 3500)}`)
+  }
+  const mergedContext = extraContext ?? data.summaryContext
+  if (mergedContext && mergedContext !== data.abstract) {
+    lines.push('', `补充正文：\n${clipText(mergedContext, 9000)}`)
+  }
+  return lines.join('\n')
+}
+
+export interface SummarizeOptions {
+  session: Session
+  ctx: PluginContext<Config>
+  config: Config
+  cardId: string
+  /** 是否由 QQ 回调按钮触发（true 时走 event_id 被动回复并支持返回 InteractionCode 轻提示） */
+  fromButton: boolean
+  fetchImpl?: typeof fetch
+  now?: number
+}
+
+/**
+ * 按需生成或读取已缓存的 AI 总结：
+ * - 未点击按钮永不调用；
+ * - 命中 D1 缓存直接零费用返回；
+ * - 并发点击通过 D1 原子锁防重复计费；
+ * - 生成结果写回 D1 并走 `session.reply()`（按钮场景自动走 `event_id` 被动回复）。
+ */
+export async function runSummaryFlow(options: SummarizeOptions): Promise<InteractionCode | void> {
+  const { session, ctx, config, cardId, fromButton } = options
+  const now = options.now ?? Date.now()
+  const deadline = now + TOTAL_SUMMARY_BUDGET_MS
+
+  if (!config.ai_summary_enabled) {
+    if (fromButton) {
+      await replySmart(session, ctx, '管理员已关闭 AI 总结功能。')
+      return
+    }
+    await replySmart(session, ctx, '当前未开启 AI 总结功能，可在插件配置中启用。')
+    return
+  }
+
+  const llm = getOptionalLLM(ctx)
+  if (!llm) {
+    await replySmart(session, ctx, '未检测到可用的 llm 插件，无法生成 AI 总结。请先安装并启用 LLM 接口插件。')
+    return
+  }
+
+  const card: StoredCard | null = await loadCard(ctx.db, cardId, now)
+  if (!card) {
+    await replySmart(session, ctx, '该链接卡片缓存已过期，请重新发送链接或使用 `/link <链接>`。')
+    return
+  }
+
+  const sessionDedupeKey = `sum_sent:${session.scene}:${session.targetId}:${cardId}`
+
+  // 1) 命中已有总结缓存：零模型调用、零费用
+  if (card.summary) {
+    if (fromButton && (await isCooldownActive(ctx.db, sessionDedupeKey, now))) {
+      // 同会话 30 秒内刚发过同一张卡的总结，返回 3（重复操作）防止刷屏
+      return 3
+    }
+    await setCooldown(ctx.db, sessionDedupeKey, SESSION_SUMMARY_DEDUPE_MS, now).catch(() => {})
+    await replySmart(
+      session,
+      ctx,
+      buildSummaryMessage({ data: card.data, summary: card.summary, meta: card.summaryMeta, cached: true }),
+    )
+    return
+  }
+
+  // 2) 单用户新总结冷却（Bot 管理员不受限）
+  const userCooldownKey = `sum_user:${session.userId}`
+  if (!session.isBotAdmin && config.summary_cooldown_seconds > 0 && session.userId) {
+    if (await isCooldownActive(ctx.db, userCooldownKey, now)) {
+      if (fromButton) return 2 // 2 = 操作频繁
+      await replySmart(session, ctx, `总结操作过于频繁，请 ${config.summary_cooldown_seconds} 秒后再试。`)
+      return
+    }
+  }
+
+  // 3) D1 原子抢锁，阻止多人同时点击重复调用 LLM
+  const locked = await acquireSummaryLock(ctx.db, cardId, 30_000, now)
+  if (!locked) {
+    if (fromButton) return 2 // 正在由他人触发生成中
+    await replySmart(session, ctx, '该链接的 AI 总结正在生成中，请稍候片刻再试。')
+    return
+  }
+
+  let lockHeld = true
+  try {
+    // 4) 按需补抓更丰富语料（如 GitHub 仓库 README.md），不在发卡片阶段做，节省常规流量与延迟
+    let extraContext: string | undefined
+    if (
+      card.data.site === 'github' &&
+      card.data.githubMeta?.kind === 'repo' &&
+      !card.data.summaryContext &&
+      deadline - Date.now() > 8_000
+    ) {
+      extraContext = await fetchGithubReadme(
+        card.data.githubMeta.owner,
+        card.data.githubMeta.repo,
+        card.data.githubMeta.defaultBranch,
+        {
+          config,
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        },
+      )
+    }
+
+    const messages: LLMChatMessage[] = [
+      { role: 'system', content: buildSystemPrompt(card.data, config.summary_prompt_extra) },
+      { role: 'user', content: buildUserContent(card.data, extraContext) },
+    ]
+
+    const remainingMs = deadline - Date.now()
+    if (remainingMs < 2_500) {
+      throw Object.assign(new Error('剩余处理时间不足'), { code: 'timeout' })
+    }
+
+    const result = await llm.chat({
+      ...(config.llm_model ? { model: config.llm_model } : {}),
+      messages,
+      temperature: 0.3,
+      max_tokens: config.summary_max_tokens,
+      timeout_ms: Math.min(MAX_LLM_TIMEOUT_MS, remainingMs),
+    })
+
+    const summaryText = sanitizeSummaryForQQ(result.text ?? '')
+    if (!summaryText) {
+      throw new Error('模型未返回有效文本')
+    }
+
+    const meta: SummaryMeta = {
+      alias: result.alias || config.llm_model || 'default',
+      model: result.model || '',
+      generatedAt: Date.now(),
+    }
+    const cacheExpiresAt = Date.now() + config.cache_ttl_hours * 3_600_000
+
+    await saveCardSummary(ctx.db, cardId, summaryText, meta, cacheExpiresAt, Date.now())
+    lockHeld = false
+
+    await setCooldown(ctx.db, sessionDedupeKey, SESSION_SUMMARY_DEDUPE_MS, Date.now()).catch(() => {})
+    if (!session.isBotAdmin && config.summary_cooldown_seconds > 0 && session.userId) {
+      await setCooldown(ctx.db, userCooldownKey, config.summary_cooldown_seconds * 1000, Date.now()).catch(() => {})
+    }
+
+    await replySmart(
+      session,
+      ctx,
+      buildSummaryMessage({ data: card.data, summary: summaryText, meta, cached: false }),
+    )
+  } catch (err) {
+    ctx.logger.warn('AI 总结生成失败', {
+      cardId,
+      site: card.data.site,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    await replySmart(session, ctx, describeLLMError(err))
+  } finally {
+    if (lockHeld) {
+      await releaseSummaryLock(ctx.db, cardId).catch(() => {})
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "qflarebot-plugin-link-card",
+  "version": "0.1.0",
+  "description": "智能链接解析卡片（B 站 / GitHub / arXiv / 知乎），底部内嵌按需 AI 总结回调按钮，不点零费用，支持 Agent 工具",
+  "license": "MIT",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "keywords": [
+    "qflarebot-plugin"
+  ],
+  "scripts": {
+    "build": "qqbot-plugin build",
+    "sync": "qqbot-plugin build && node -e \"require('node:fs').copyFileSync('dist/manifest.json','manifest.json')\"",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260702.1",
+    "@qqbot/plugin-cli": "file:../QFlareBot/packages/plugin-cli",
+    "@qqbot/sdk": "file:../QFlareBot/packages/sdk",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

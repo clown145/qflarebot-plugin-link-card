@@ -1,0 +1,310 @@
+{
+  "name": "link-card",
+  "version": "0.1.0",
+  "apiVersion": 5,
+  "permissions": [
+    "net",
+    "db"
+  ],
+  "depends": {
+    "llm": "optional"
+  },
+  "conflicts": [],
+  "commands": [
+    {
+      "name": "link",
+      "aliases": [
+        "解析链接",
+        "card"
+      ],
+      "description": "解析链接卡片",
+      "usage": "/link <链接>（可引用消息）"
+    },
+    {
+      "name": "link sum",
+      "aliases": [
+        "总结链接"
+      ],
+      "description": "解析并总结链接",
+      "usage": "/link sum <链接或短ID>"
+    },
+    {
+      "name": "link help",
+      "description": "查看链接卡片帮助",
+      "usage": "/link help"
+    }
+  ],
+  "regex": [
+    {
+      "pattern": "(?:https?:\\/\\/(?:(?:www\\.|m\\.)?bilibili\\.com\\/video\\/(?:BV[0-9A-Za-z]{10}|av\\d+)|b23\\.tv\\/[0-9A-Za-z_-]+|(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|m\\.)?zhihu\\.com\\/(?:question\\/\\d+|p\\/\\d+)|zhuanlan\\.zhihu\\.com\\/p\\/\\d+))|\\bBV1[1-9A-HJ-NP-Za-km-z]{9}\\b|\\barXiv:\\s*\\d{4}\\.\\d{4,5}(?:v\\d+)?\\b)",
+      "flags": "i",
+      "priority": -10,
+      "block": false
+    }
+  ],
+  "events": [],
+  "buttons": [
+    {
+      "id": "lc_sum",
+      "dataPattern": "^[0-9a-f]{12}$"
+    }
+  ],
+  "cron": [
+    {
+      "name": "cleanup",
+      "cron": "0 4 * * *"
+    }
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/img/:id"
+    }
+  ],
+  "hasMiddleware": false,
+  "services": [
+    "link-card"
+  ],
+  "durableObjects": [],
+  "displayName": "智能链接卡片",
+  "description": "自动解析 B 站、GitHub、arXiv、知乎链接并发送精炼卡片，底部内嵌「AI 总结」回调按钮按需调用模型，不点零费用",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "auto_parse_enabled": {
+        "type": "boolean",
+        "title": "自动监听并解析链接",
+        "description": "开启后自动识别群聊与单聊中的受支持链接并发送精炼卡片；群内无需 @ 触发需要开启「获取群内全部消息」。关闭后仍可使用 `/link` 手动解析。",
+        "default": true
+      },
+      "enabled_sites": {
+        "type": "array",
+        "title": "启用的站点",
+        "description": "选择要解析的站点；未选中的站点在自动监听和 `/link` 中均会跳过。",
+        "items": {
+          "oneOf": [
+            {
+              "const": "bilibili",
+              "title": "B 站（视频 / b23 短链 / BV 号）"
+            },
+            {
+              "const": "github",
+              "title": "GitHub（仓库 / Issue / PR / Release）"
+            },
+            {
+              "const": "arxiv",
+              "title": "arXiv（论文摘要 / PDF / 编号）"
+            },
+            {
+              "const": "zhihu",
+              "title": "知乎（问答 / 专栏）"
+            }
+          ]
+        },
+        "default": [
+          "bilibili",
+          "github",
+          "arxiv",
+          "zhihu"
+        ]
+      },
+      "parse_bare_bv": {
+        "type": "boolean",
+        "title": "识别裸 BV 号",
+        "description": "自动识别消息中直接发送的 B 站视频号（如 `BV1xx411c7mD`），无需完整链接。",
+        "default": true
+      },
+      "parse_bare_arxiv": {
+        "type": "boolean",
+        "title": "识别裸 arXiv 编号",
+        "description": "自动识别消息中的 `arXiv:2401.12345` 格式论文编号。",
+        "default": true
+      },
+      "max_links_per_message": {
+        "type": "integer",
+        "title": "单条消息最多解析条数",
+        "description": "一条消息同时包含多个链接时的解析上限，避免刷屏（受 QQ 单次被动回复上限限制）。",
+        "minimum": 1,
+        "maximum": 3,
+        "default": 1
+      },
+      "group_dedupe_seconds": {
+        "type": "integer",
+        "title": "同会话重复链接冷却（秒）",
+        "description": "同一群或单聊在此时间内重复出现同一链接时不再重复发卡，填 `0` 关闭去重。",
+        "minimum": 0,
+        "maximum": 86400,
+        "default": 300
+      },
+      "card_layout": {
+        "oneOf": [
+          {
+            "const": "image_and_card",
+            "title": "封面图 + 精炼信息卡（推荐）"
+          },
+          {
+            "const": "markdown_only",
+            "title": "仅单条 Markdown 信息卡"
+          }
+        ],
+        "title": "卡片形态",
+        "description": "QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面时先发封面图再紧跟卡片与按钮。",
+        "default": "image_and_card"
+      },
+      "show_cover": {
+        "type": "boolean",
+        "title": "发送封面图",
+        "description": "关闭后即使处于封面图模式也只发文字卡片，省消息条数。",
+        "x-showIf": {
+          "card_layout": "image_and_card"
+        },
+        "default": true
+      },
+      "abstract_max_chars": {
+        "type": "integer",
+        "title": "卡片摘要最大字数",
+        "description": "控制卡片正文中简介/摘要的展示长度（完整内容仍会保留供 AI 总结使用）。",
+        "minimum": 60,
+        "maximum": 500,
+        "default": 180
+      },
+      "ai_summary_enabled": {
+        "type": "boolean",
+        "title": "启用「AI 总结」回调按钮",
+        "description": "仅在检测到已安装并启用 `llm` 插件时才会显示按钮；群友不点击不调模型、零费用。",
+        "default": true
+      },
+      "llm_model": {
+        "type": "string",
+        "title": "AI 总结模型别名（可选）",
+        "description": "填写 `llm` 插件中配置的对话模型别名（建议选快速低价模型）；留空则使用 `llm` 默认模型。",
+        "x-showIf": {
+          "ai_summary_enabled": true
+        },
+        "default": ""
+      },
+      "summary_max_tokens": {
+        "type": "integer",
+        "title": "AI 总结输出 Token 上限",
+        "description": "限制单次总结输出长度以控制耗时与费用。",
+        "minimum": 100,
+        "maximum": 2000,
+        "x-showIf": {
+          "ai_summary_enabled": true
+        },
+        "default": 500
+      },
+      "summary_cooldown_seconds": {
+        "type": "integer",
+        "title": "单用户总结冷却（秒）",
+        "description": "同一用户两次触发新 AI 总结的最小间隔（命中缓存时不计冷却，Bot 管理员不受限）。",
+        "minimum": 0,
+        "maximum": 3600,
+        "x-showIf": {
+          "ai_summary_enabled": true
+        },
+        "default": 20
+      },
+      "cache_ttl_hours": {
+        "type": "integer",
+        "title": "卡片与总结缓存时长（小时）",
+        "description": "解析结果与 AI 总结缓存在 D1 中，有效期内重复点击或重复发链接零上游请求、零模型费用。",
+        "minimum": 1,
+        "maximum": 168,
+        "default": 24
+      },
+      "summary_prompt_extra": {
+        "type": "string",
+        "format": "textarea",
+        "title": "AI 总结补充要求（可选）",
+        "description": "附加到系统提示词末尾的自定义风格或偏好，例如「偏向技术实现细节」。",
+        "x-showIf": {
+          "ai_summary_enabled": true
+        },
+        "default": ""
+      },
+      "request_timeout_ms": {
+        "type": "integer",
+        "title": "站点抓取超时（毫秒）",
+        "description": "单个外部站点请求的超时上限（3000–15000 ms）。",
+        "minimum": 3000,
+        "maximum": 15000,
+        "default": 8000
+      },
+      "github_token": {
+        "type": "string",
+        "writeOnly": true,
+        "title": "GitHub Token（可选）",
+        "description": "填入只读 Fine-grained / Classic PAT 可将 GitHub API 限额从 60 次/小时提升至 5,000 次/小时。",
+        "default": ""
+      },
+      "bilibili_cookie": {
+        "type": "string",
+        "writeOnly": true,
+        "title": "B 站 Cookie（可选）",
+        "description": "仅当 Cloudflare 边缘 IP 遇到 B 站 `-352` 风控时选填（如 `SESSDATA=...; buvid3=...`）。",
+        "default": ""
+      },
+      "zhihu_cookie": {
+        "type": "string",
+        "writeOnly": true,
+        "title": "知乎 Cookie（可选）",
+        "description": "知乎反爬严格，填入 `z_c0=...` 等 Cookie 可显著提升抓取成功率。",
+        "default": ""
+      }
+    }
+  },
+  "defaultConfig": {
+    "auto_parse_enabled": true,
+    "enabled_sites": [
+      "bilibili",
+      "github",
+      "arxiv",
+      "zhihu"
+    ],
+    "parse_bare_bv": true,
+    "parse_bare_arxiv": true,
+    "max_links_per_message": 1,
+    "group_dedupe_seconds": 300,
+    "card_layout": "image_and_card",
+    "show_cover": true,
+    "abstract_max_chars": 180,
+    "ai_summary_enabled": true,
+    "llm_model": "",
+    "summary_max_tokens": 500,
+    "summary_cooldown_seconds": 20,
+    "cache_ttl_hours": 24,
+    "summary_prompt_extra": "",
+    "request_timeout_ms": 8000,
+    "github_token": "",
+    "bilibili_cookie": "",
+    "zhihu_cookie": ""
+  },
+  "tools": [
+    {
+      "name": "parse",
+      "service": "link-card",
+      "method": "parseForTool",
+      "description": "解析 B 站（视频/b23短链/BV号）、GitHub（仓库/Issue/PR/Release）、arXiv 论文或知乎（问答/专栏）链接，返回标题、作者、关键指标与摘要正文。仅执行只读外部查询，不会向会话发送消息。",
+      "permission": "member",
+      "sideEffect": "none",
+      "version": 1,
+      "timeoutMs": 12000,
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "要解析的链接、BV 号或 arXiv 编号。",
+            "minLength": 3,
+            "maxLength": 1024
+          }
+        }
+      }
+    }
+  ]
+}
