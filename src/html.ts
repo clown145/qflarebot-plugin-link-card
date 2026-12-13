@@ -26,7 +26,6 @@ const NAMED_ENTITIES: Record<string, string> = {
 /** 预编译 <meta> 常用属性正则，避免解析循环内反复动态编译 */
 const ATTR_PROPERTY_RE = /\bproperty\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
 const ATTR_NAME_RE = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
-const ATTR_ITEMPROP_RE = /\bitemprop\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
 const ATTR_CONTENT_RE = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i
 
 function readAttrByRe(tag: string, re: RegExp): string | undefined {
@@ -69,7 +68,11 @@ const HTML_BLOCK_NEWLINE_TAGS = new Set([
   'tr',
 ])
 
-function isAsciiAlpha(code: number): boolean {
+export function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
 }
 
@@ -77,7 +80,7 @@ function isHtmlTagNameChar(code: number): boolean {
   return isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 45 /* '-' */ || code === 58 /* ':' */
 }
 
-function isHtmlTagBoundary(ch: string | undefined): boolean {
+export function isHtmlTagBoundary(ch: string | undefined): boolean {
   return ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n'
 }
 
@@ -190,12 +193,10 @@ export function stripHtml(html: string): string {
     .trim()
 }
 
-export interface PageMeta {
+interface PageMeta {
   title?: string
   description?: string
   image?: string
-  author?: string
-  siteName?: string
 }
 
 /** 从 HTML 头部（前 ~128 KB）轻量提取 title 与常见 OG / Twitter / description meta 标签 */
@@ -211,8 +212,7 @@ export function extractPageMeta(html: string): PageMeta {
     const tag = m[0]
     const key = (
       readAttrByRe(tag, ATTR_PROPERTY_RE) ??
-      readAttrByRe(tag, ATTR_NAME_RE) ??
-      readAttrByRe(tag, ATTR_ITEMPROP_RE)
+      readAttrByRe(tag, ATTR_NAME_RE)
     )?.toLowerCase()
     const content = readAttrByRe(tag, ATTR_CONTENT_RE)
     if (key && content && !map.has(key)) {
@@ -223,29 +223,25 @@ export function extractPageMeta(html: string): PageMeta {
   const titleMatch = /<title\b[^>]*>([\s\S]{1,400}?)<\/title>/i.exec(html)
   const docTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]!).replace(/\s+/g, ' ').trim() : undefined
 
-  const title = map.get('og:title') ?? map.get('twitter:title') ?? map.get('name') ?? docTitle
+  const title = map.get('og:title') ?? map.get('twitter:title') ?? docTitle
   const description = map.get('og:description') ?? map.get('twitter:description') ?? map.get('description')
-  const image = map.get('og:image') ?? map.get('twitter:image') ?? map.get('image')
-  const author = map.get('author') ?? map.get('article:author')
-  const siteName = map.get('og:site_name')
+  const image = map.get('og:image') ?? map.get('twitter:image')
 
   if (title) meta.title = title
   if (description) meta.description = description
   if (image) meta.image = image
-  if (author) meta.author = author
-  if (siteName) meta.siteName = siteName
   return meta
 }
 
 export function extractXmlTag(xml: string, tag: string): string | undefined {
-  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const escaped = escapeRegExp(tag)
   const re = new RegExp(`<${escaped}\\b[^>]*>([\\s\\S]*?)<\\/${escaped}>`, 'i')
   const m = re.exec(xml)
   return m ? decodeHtmlEntities(m[1]!).trim() : undefined
 }
 
 export function extractXmlTags(xml: string, tag: string, limit = 20): string[] {
-  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const escaped = escapeRegExp(tag)
   const re = new RegExp(`<${escaped}\\b[^>]*>([\\s\\S]*?)<\\/${escaped}>`, 'gi')
   const out: string[] = []
   let m: RegExpExecArray | null

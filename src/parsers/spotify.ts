@@ -36,14 +36,10 @@ type SpotifyOEmbedJson = {
 }
 
 function resolveSpotifyKindLabel(data: ParsedLinkData): string {
-  const fromMetric = data.metrics.find((m) => m.label === '类型')?.value?.trim()
-  if (fromMetric) return fromMetric
-  const match = /^spotify:(track|album|playlist|episode|show|artist):/.exec(data.canonicalKey)
-  if (match) return SPOTIFY_KIND_LABELS[match[1] as SpotifyKind]
-  return '内容'
+  return data.metrics.find((m) => m.label === '类型')?.value?.trim() || '内容'
 }
 
-export async function parseSpotify(
+async function parseSpotify(
   target: Extract<ExtractedTarget, { site: 'spotify' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {

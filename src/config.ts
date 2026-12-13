@@ -16,7 +16,7 @@ export type SiteKind =
   | 'crates'
   | 'gitlab'
 
-export const ALL_SITES: readonly SiteKind[] = [
+const ALL_SITES: readonly SiteKind[] = [
   'github',
   'arxiv',
   'twitter',
@@ -70,22 +70,7 @@ export interface Config {
 
 export const DEFAULT_CONFIG: Config = {
   auto_parse_enabled: true,
-  enabled_sites: [
-    'github',
-    'arxiv',
-    'twitter',
-    'youtube',
-    'huggingface',
-    'hackernews',
-    'wikipedia',
-    'bluesky',
-    'bangumi',
-    'spotify',
-    'npm',
-    'pypi',
-    'crates',
-    'gitlab',
-  ],
+  enabled_sites: [...ALL_SITES],
   parse_bare_arxiv: true,
   max_links_per_message: 1,
   group_dedupe_seconds: 300,
@@ -238,7 +223,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
   },
 }
 
-export function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const n = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(n)) return fallback
   return Math.max(min, Math.min(max, Math.trunc(n)))

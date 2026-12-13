@@ -2,11 +2,13 @@ import { clipText, formatCompactCount, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
   cleanReadmeForSummary,
+  collectUniqueTags,
   extractIsoDate,
   formatDataMetricsRow,
   formatKeyValueRow,
   formatTagPillsRow,
   mapHttpStatusToParseError,
+  pickNonEmptyString,
   PLUGIN_USER_AGENT,
   tryParseJsonObject,
 } from './shared.js'
@@ -43,18 +45,7 @@ type GitlabProjectJson = {
   web_url?: string | null
 }
 
-type GitlabIssueJson = {
-  iid?: number | null
-  title?: string | null
-  state?: string | null
-  author?: GitlabAuthorJson | null
-  created_at?: string | null
-  user_notes_count?: number | null
-  labels?: unknown
-  description?: string | null
-}
-
-type GitlabMergeRequestJson = {
+type GitlabWorkItemJson = {
   iid?: number | null
   title?: string | null
   state?: string | null
@@ -65,15 +56,6 @@ type GitlabMergeRequestJson = {
   user_notes_count?: number | null
   labels?: unknown
   description?: string | null
-}
-
-function pickNonEmptyString(...values: unknown[]): string | undefined {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim()) {
-      return value.trim()
-    }
-  }
-  return undefined
 }
 
 /** 纵深防御：校验 GitLab 项目路径（支持多级子组 `group/sub/proj`），拦截空段、`.`、`..`、反斜杠与控制字符。 */
@@ -123,23 +105,16 @@ function safeGitlabWebUrl(raw: unknown): string | undefined {
 
 function extractStringTags(raw: unknown, limit: number): string | undefined {
   if (!Array.isArray(raw)) return undefined
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const item of raw) {
-    if (out.length >= limit) break
-    let tag: string | undefined
-    if (typeof item === 'string') {
-      tag = item.trim()
-    } else if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
-      tag = pickNonEmptyString((item as { name?: unknown }).name)
-    }
-    if (!tag) continue
-    const lower = tag.toLowerCase()
-    if (seen.has(lower)) continue
-    seen.add(lower)
-    out.push(tag)
-  }
-  return out.length > 0 ? out.join(' / ') : undefined
+  return collectUniqueTags(
+    raw.map((item) =>
+      typeof item === 'string'
+        ? item
+        : typeof item === 'object' && item !== null && !Array.isArray(item)
+          ? (item as { name?: unknown }).name
+          : undefined,
+    ),
+    { limit },
+  )
 }
 
 function extractDescriptionFields(raw: unknown): { abstract?: string; summaryContext?: string } {
@@ -163,7 +138,7 @@ function resolveIssueState(raw: unknown): string | undefined {
   return undefined
 }
 
-function resolveMergeRequestState(d: GitlabMergeRequestJson): string | undefined {
+function resolveMergeRequestState(d: GitlabWorkItemJson): string | undefined {
   const lower = typeof d.state === 'string' ? d.state.trim().toLowerCase() : ''
   // 优先判定终态（Merged / Closed），避免已合并或已关闭的草稿 MR 被误标为 Draft
   if (lower === 'merged') return 'Merged'
@@ -211,7 +186,62 @@ async function fetchGitlabJson<T extends Record<string, unknown>>(
   return parsed
 }
 
-export async function parseGitlab(
+async function parseGitlabWorkItem(
+  target: Extract<ExtractedTarget, { site: 'gitlab' }> & { kind: 'issue' | 'merge_request' },
+  encodedPath: string,
+  encodedUrlPath: string,
+  options: ParseRuntimeOptions,
+): Promise<ParsedLinkData> {
+  const isMr = target.kind === 'merge_request'
+  const kindLabel = isMr ? 'MR' : 'Issue'
+  const apiSegment = isMr ? 'merge_requests' : 'issues'
+  const sep = isMr ? '!' : '#'
+
+  if (typeof target.iid !== 'number' || !Number.isInteger(target.iid) || target.iid <= 0) {
+    throw new ParseError('unsupported', `无效的 GitLab ${kindLabel} 编号`)
+  }
+  const apiUrl = `https://gitlab.com/api/v4/projects/${encodedPath}/${apiSegment}/${target.iid}`
+  const d = await fetchGitlabJson<GitlabWorkItemJson>(apiUrl, kindLabel, options)
+
+  const resolvedIid =
+    typeof d.iid === 'number' && Number.isInteger(d.iid) && d.iid > 0 ? d.iid : target.iid
+  const badge = `${target.projectPath}${sep}${resolvedIid}`
+  const title = normalizeSingleLine(pickNonEmptyString(d.title) ?? badge, 140)
+  const author = pickNonEmptyString(d.author?.username, d.author?.name)
+  const publishedAt = extractIsoDate(d.created_at)
+  const category = extractStringTags(d.labels, 4)
+
+  const metrics: MetricItem[] = [{ label: '类型', value: kindLabel }]
+  const stateLabel = isMr ? resolveMergeRequestState(d) : resolveIssueState(d.state)
+  if (stateLabel) metrics.push({ label: '状态', value: stateLabel })
+  const comments = formatCompactCount(
+    typeof d.user_notes_count === 'number' ? d.user_notes_count : undefined,
+  )
+  if (comments) metrics.push({ label: '评论', value: comments })
+
+  const { abstract, summaryContext } = extractDescriptionFields(d.description)
+
+  return {
+    site: 'gitlab',
+    siteLabel: 'GitLab',
+    badge,
+    canonicalUrl: `https://gitlab.com/${encodedUrlPath}/-/${apiSegment}/${resolvedIid}`,
+    canonicalKey: `gitlab:${target.projectPath.toLowerCase()}${sep}${resolvedIid}`,
+    title,
+    ...(author ? { author } : {}),
+    ...(publishedAt ? { publishedAt } : {}),
+    ...(category ? { category } : {}),
+    metrics,
+    ...(abstract ? { abstract } : {}),
+    ...(summaryContext ? { summaryContext } : {}),
+    gitlabMeta: {
+      projectPath: target.projectPath,
+      kind: target.kind,
+    },
+  }
+}
+
+async function parseGitlab(
   target: Extract<ExtractedTarget, { site: 'gitlab' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
@@ -219,94 +249,13 @@ export async function parseGitlab(
   const encodedPath = encodeURIComponent(target.projectPath)
   const encodedUrlPath = encodePathSegments(pathSegs)
 
-  if (target.kind === 'issue') {
-    if (typeof target.iid !== 'number' || !Number.isInteger(target.iid) || target.iid <= 0) {
-      throw new ParseError('unsupported', '无效的 GitLab Issue 编号')
-    }
-    const apiUrl = `https://gitlab.com/api/v4/projects/${encodedPath}/issues/${target.iid}`
-    const d = await fetchGitlabJson<GitlabIssueJson>(apiUrl, 'Issue', options)
-
-    const resolvedIid =
-      typeof d.iid === 'number' && Number.isInteger(d.iid) && d.iid > 0 ? d.iid : target.iid
-    const badge = `${target.projectPath}#${resolvedIid}`
-    const title = normalizeSingleLine(pickNonEmptyString(d.title) ?? badge, 140)
-    const author = pickNonEmptyString(d.author?.username, d.author?.name)
-    const publishedAt = extractIsoDate(d.created_at)
-    const category = extractStringTags(d.labels, 4)
-
-    const metrics: MetricItem[] = [{ label: '类型', value: 'Issue' }]
-    const stateLabel = resolveIssueState(d.state)
-    if (stateLabel) metrics.push({ label: '状态', value: stateLabel })
-    const comments = formatCompactCount(
-      typeof d.user_notes_count === 'number' ? d.user_notes_count : undefined,
+  if (target.kind === 'issue' || target.kind === 'merge_request') {
+    return parseGitlabWorkItem(
+      target as Extract<ExtractedTarget, { site: 'gitlab' }> & { kind: 'issue' | 'merge_request' },
+      encodedPath,
+      encodedUrlPath,
+      options,
     )
-    if (comments) metrics.push({ label: '评论', value: comments })
-
-    const { abstract, summaryContext } = extractDescriptionFields(d.description)
-
-    return {
-      site: 'gitlab',
-      siteLabel: 'GitLab',
-      badge,
-      canonicalUrl: `https://gitlab.com/${encodedUrlPath}/-/issues/${resolvedIid}`,
-      canonicalKey: `gitlab:${target.projectPath.toLowerCase()}#${resolvedIid}`,
-      title,
-      ...(author ? { author } : {}),
-      ...(publishedAt ? { publishedAt } : {}),
-      ...(category ? { category } : {}),
-      metrics,
-      ...(abstract ? { abstract } : {}),
-      ...(summaryContext ? { summaryContext } : {}),
-      gitlabMeta: {
-        projectPath: target.projectPath,
-        kind: 'issue',
-      },
-    }
-  }
-
-  if (target.kind === 'merge_request') {
-    if (typeof target.iid !== 'number' || !Number.isInteger(target.iid) || target.iid <= 0) {
-      throw new ParseError('unsupported', '无效的 GitLab MR 编号')
-    }
-    const apiUrl = `https://gitlab.com/api/v4/projects/${encodedPath}/merge_requests/${target.iid}`
-    const d = await fetchGitlabJson<GitlabMergeRequestJson>(apiUrl, 'MR', options)
-
-    const resolvedIid =
-      typeof d.iid === 'number' && Number.isInteger(d.iid) && d.iid > 0 ? d.iid : target.iid
-    const badge = `${target.projectPath}!${resolvedIid}`
-    const title = normalizeSingleLine(pickNonEmptyString(d.title) ?? badge, 140)
-    const author = pickNonEmptyString(d.author?.username, d.author?.name)
-    const publishedAt = extractIsoDate(d.created_at)
-    const category = extractStringTags(d.labels, 4)
-
-    const metrics: MetricItem[] = [{ label: '类型', value: 'MR' }]
-    const stateLabel = resolveMergeRequestState(d)
-    if (stateLabel) metrics.push({ label: '状态', value: stateLabel })
-    const comments = formatCompactCount(
-      typeof d.user_notes_count === 'number' ? d.user_notes_count : undefined,
-    )
-    if (comments) metrics.push({ label: '评论', value: comments })
-
-    const { abstract, summaryContext } = extractDescriptionFields(d.description)
-
-    return {
-      site: 'gitlab',
-      siteLabel: 'GitLab',
-      badge,
-      canonicalUrl: `https://gitlab.com/${encodedUrlPath}/-/merge_requests/${resolvedIid}`,
-      canonicalKey: `gitlab:${target.projectPath.toLowerCase()}!${resolvedIid}`,
-      title,
-      ...(author ? { author } : {}),
-      ...(publishedAt ? { publishedAt } : {}),
-      ...(category ? { category } : {}),
-      metrics,
-      ...(abstract ? { abstract } : {}),
-      ...(summaryContext ? { summaryContext } : {}),
-      gitlabMeta: {
-        projectPath: target.projectPath,
-        kind: 'merge_request',
-      },
-    }
   }
 
   // 默认：项目仓库主页

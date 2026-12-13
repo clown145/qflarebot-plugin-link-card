@@ -30,39 +30,34 @@ export interface ToolParseOutput {
 export interface LinkCardService {
   resolveTarget(
     target: ExtractedTarget,
-    options?: { deadline?: number; signal?: AbortSignal; forceRefresh?: boolean; fetchImpl?: typeof fetch; now?: number },
+    options?: { deadline?: number; signal?: AbortSignal; now?: number },
   ): Promise<{ card: StoredCard; cached: boolean }>
   parseForTool(url: string, signal?: AbortSignal): Promise<ToolParseOutput>
 }
 
 export function createLinkCardService(
   ctx: Pick<PluginContext<Config>, 'config' | 'db' | 'logger'>,
-  defaultFetch?: typeof fetch,
 ): LinkCardService {
   const resolveTarget: LinkCardService['resolveTarget'] = async (target, options = {}) => {
     const config = resolveConfig(ctx.config)
     const now = options.now ?? Date.now()
     const baseTtlMs = config.cache_ttl_hours * 3_600_000
-    const fetchImpl = options.fetchImpl ?? defaultFetch
 
     // 提取出的 dedupeKey 与规范化 canonicalKey 一致，先查 D1 缓存可做到 0 上游请求、0 D1 写入
     const prelimId = await cardIdFromKey(target.dedupeKey)
-    if (!options.forceRefresh) {
-      const hit = await loadCard(ctx.db, prelimId, now)
-      if (hit) {
-        return { card: hit, cached: true }
-      }
+    const prelimHit = await loadCard(ctx.db, prelimId, now)
+    if (prelimHit) {
+      return { card: prelimHit, cached: true }
     }
 
     const resolved = await parseTarget(target, {
       config,
       ...(options.deadline !== undefined ? { deadline: options.deadline } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
-      ...(fetchImpl ? { fetchImpl } : {}),
     })
 
     // 重定向规范化或仓库改名后可能命中已有缓存，保留已存在的 AI 总结
-    if (!options.forceRefresh && resolved.id !== prelimId) {
+    if (resolved.id !== prelimId) {
       const hit = await loadCard(ctx.db, resolved.id, now)
       if (hit) {
         return { card: hit, cached: true }

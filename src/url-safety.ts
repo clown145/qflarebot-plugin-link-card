@@ -99,41 +99,19 @@ function parseIpv6Groups(host: string): number[] | undefined {
   return head
 }
 
-function embeddedIpv4Values(groups: number[]): number[] {
-  const out: number[] = []
-  const tailV4 = ((groups[6]! << 16) | groups[7]!) >>> 0
-  if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff) {
-    out.push(tailV4)
-  }
-  if (groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0) {
-    out.push(tailV4)
-  }
+/** 仅提取 IPv4-mapped IPv6（::ffff:0:0/96）嵌入的 IPv4；其余嵌入式前缀由 isRestrictedHost 无条件拦截。 */
+function extractMappedIpv4(groups: number[]): number | undefined {
   if (
     groups[0] === 0 &&
     groups[1] === 0 &&
     groups[2] === 0 &&
     groups[3] === 0 &&
     groups[4] === 0 &&
-    groups[5] === 0 &&
-    (groups[6]! !== 0 || groups[7]! > 1)
+    groups[5] === 0xffff
   ) {
-    out.push(tailV4)
+    return ((groups[6]! << 16) | groups[7]!) >>> 0
   }
-  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
-    out.push(tailV4)
-  }
-  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) {
-    out.push(tailV4)
-    out.push(((groups[3]! << 16) | groups[4]!) >>> 0)
-  }
-  if (groups[0] === 0x2002) {
-    out.push(((groups[1]! << 16) | groups[2]!) >>> 0)
-  }
-  if (groups[0] === 0x2001 && groups[1] === 0x0000) {
-    out.push(((groups[2]! << 16) | groups[3]!) >>> 0)
-    out.push((((groups[6]! ^ 0xffff) << 16) | (groups[7]! ^ 0xffff)) >>> 0)
-  }
-  return out
+  return undefined
 }
 
 export function isRestrictedHost(hostname: string): boolean {
@@ -147,7 +125,8 @@ export function isRestrictedHost(hostname: string): boolean {
     const literal = trimmed.startsWith('[') ? trimmed.slice(1, -1) : trimmed
     const groups = parseIpv6Groups(literal)
     if (!groups || groups.length !== 8) return true
-    if (embeddedIpv4Values(groups).some(isRestrictedIpv4Value)) return true
+    const mappedV4 = extractMappedIpv4(groups)
+    if (mappedV4 !== undefined && isRestrictedIpv4Value(mappedV4)) return true
 
     const allZero = groups.every((g) => g === 0)
     const loopback = allZero || (groups[0] === 0 && groups.slice(1, 7).every((g) => g === 0) && groups[7] === 1)

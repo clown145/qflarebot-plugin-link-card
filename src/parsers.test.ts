@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { buildLinkCardMessage, buildSummaryMessage } from './card.js'
 import { DEFAULT_CONFIG } from './config.js'
-import { fetchGithubReadme, parseGithub } from './parsers/github.js'
+import { fetchGithubReadme, githubParser } from './parsers/github.js'
 import { fetchGitlabReadme } from './parsers/gitlab.js'
 import { fetchHuggingFaceReadme } from './parsers/huggingface.js'
 import { fetchNpmReadme } from './parsers/npm.js'
@@ -164,10 +164,10 @@ describe('site parsers & per-site card formatting', () => {
     })
 
     const cfg = { ...DEFAULT_CONFIG, github_token: 'tok_123' }
-    // 纵深防御：即使绕过 extractTargets 直接传入含路径穿越的 Release tag，parseGithub 也必须在发起 fetch 前抛出 ParseError
+    // 纵深防御：即使绕过 extractTargets 直接传入含路径穿越的 Release tag，githubParser.parse 也必须在发起 fetch 前抛出 ParseError
     const zeroFetch = vi.fn<typeof fetch>()
     await expect(
-      parseGithub(
+      githubParser.parse(
         {
           site: 'github',
           kind: 'release',
@@ -181,7 +181,7 @@ describe('site parsers & per-site card formatting', () => {
       ),
     ).rejects.toMatchObject({ code: 'unsupported' })
     await expect(
-      parseGithub(
+      githubParser.parse(
         {
           site: 'github',
           kind: 'release',

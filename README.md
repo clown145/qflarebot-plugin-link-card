@@ -5,7 +5,7 @@ QFlareBot 智能链接解析卡片插件：专为 Cloudflare Workers 零配置�
 ## 核心特性
 
 - **零配置、Cloudflare Workers 开箱即稳**：全部 14 个站点均走官方公开接口或稳定网页 SSR，无需 Cookie、无需强制 API Key，不撞机房 IP 限流。
-- **海外图床经 Worker 自动代理**：QQ 官方服务器在国内直连不到 `*.twimg.com`、`*.ytimg.com`、`*.wikimedia.org`（含 `thumb.wikimedia.org` 与 `upload.wikimedia.org`）、`*.bsky.app`、`*.bgm.tv`、`*.scdn.co`、`*.spotifycdn.com`。插件通过内置的 `/p/link-card/img/:id` 白名单代理路由把配图直接送进 QQ 群（需在 Bot 设置中配置 `publicUrl`；未配置时自动跳过需代理的封面图，卡片正文照常发送）。
+- **海外图床经 Worker 自动代理**：QQ 官方服务器在国内直连不到 `*.twimg.com`、`*.ytimg.com`、`*.wikimedia.org`（含 `thumb.wikimedia.org` 与 `upload.wikimedia.org`）、`*.bsky.app`、`*.bsky.network`、`*.bgm.tv`、`*.scdn.co`、`*.spotifycdn.com`。插件通过内置的 `/p/link-card/img/:id` 白名单代理路由把配图直接送进 QQ 群（需在 Bot 设置中配置 `publicUrl`；未配置时自动跳过需代理的封面图，卡片正文照常发送）。
 - **按需 AI 总结**（`depends: { llm: 'optional' }`）：
   - 未点击按钮零模型调用；点击走 `INTERACTION_CREATE` `event_id` 被动回复；
   - GitHub / GitLab / Hugging Face / npm 点击总结时才按需拉取并清洗 `README.md`，不拖慢发卡；

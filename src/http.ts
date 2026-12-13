@@ -4,11 +4,11 @@ export const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 
 const SENSITIVE_HEADERS = ['authorization', 'cookie', 'proxy-authorization']
+const MAX_REDIRECTS = 3
 
-export interface SafeFetchOptions {
+interface SafeFetchOptions {
   timeoutMs?: number
   maxBytes?: number
-  maxRedirects?: number
   /** 是否允许 http://（含重定向降级）；对 HTTPS API 请求默认可传 false 强制 HTTPS */
   allowHttp?: boolean
   headers?: Record<string, string>
@@ -16,7 +16,7 @@ export interface SafeFetchOptions {
   fetchImpl?: typeof fetch
 }
 
-export interface SafeTextResponse {
+interface SafeTextResponse {
   ok: boolean
   status: number
   url: string
@@ -88,7 +88,7 @@ async function readBodyCapped(response: Response, maxBytes: number): Promise<{ t
   }
 }
 
-function isRedirectStatus(status: number): boolean {
+export function isRedirectStatus(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308
 }
 
@@ -114,7 +114,6 @@ function buildHopHeaders(
  */
 export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = {}): Promise<SafeTextResponse> {
   const fetchFn = options.fetchImpl ?? fetch
-  const maxRedirects = options.maxRedirects ?? 3
   const maxBytes = options.maxBytes ?? 128 * 1024
   const timeoutMs = options.timeoutMs ?? 8000
   const allowHttp = options.allowHttp ?? true
@@ -125,7 +124,7 @@ export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = 
     let current = initial
     // 单调不可逆标志：一旦任一跳发生跨源或协议变更，后续即使折返原源也不再附带敏感凭据
     let sendSensitive = true
-    for (let hop = 0; hop <= maxRedirects; hop++) {
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       if (current.origin !== initial.origin || current.protocol !== initial.protocol) {
         sendSensitive = false
       }
@@ -140,7 +139,7 @@ export async function fetchSafeText(rawUrl: string, options: SafeFetchOptions = 
       if (isRedirectStatus(res.status)) {
         const location = res.headers.get('location')
         await res.body?.cancel().catch(() => {})
-        if (!location || hop === maxRedirects) {
+        if (!location || hop === MAX_REDIRECTS) {
           return {
             ok: false,
             status: res.status,

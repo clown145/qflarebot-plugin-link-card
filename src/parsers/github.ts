@@ -1,4 +1,4 @@
-import { clipText, extractPageMeta, formatCompactCount, normalizeSingleLine, stripHtml } from '../html.js'
+import { clipText, escapeRegExp, extractPageMeta, formatCompactCount, normalizeSingleLine, stripHtml } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import { isRestrictedHost } from '../url-safety.js'
 import {
@@ -9,6 +9,8 @@ import {
   formatTagPillsRow,
   GITHUB_RESERVED_OWNERS,
   PLUGIN_USER_AGENT,
+  scanJsonStringEnd,
+  skipWhitespace,
   tryParseJsonObject,
 } from './shared.js'
 import {
@@ -30,7 +32,7 @@ type GithubRepoJson = {
   forks_count?: number
   open_issues_count?: number
   language?: string | null
-  license?: { spdx_id?: string | null; name?: string | null } | null
+  license?: { spdx_id?: string | null } | null
   topics?: string[]
   default_branch?: string
   pushed_at?: string
@@ -42,7 +44,6 @@ type GithubIssueJson = {
   number?: number
   title?: string
   state?: string
-  state_reason?: string | null
   body?: string | null
   comments?: number
   created_at?: string
@@ -92,10 +93,6 @@ function tryDecodeJsonString(escaped: string): string | undefined {
   } catch {
     return undefined
   }
-}
-
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 /** 纵深防御：严格校验 Release 标签并按 `/` 分段编码，拦截反斜杠与空/`. `/`..` 路径穿越段。 */
@@ -293,8 +290,8 @@ function findIssueSignalsInParsedJson(
       }
     }
 
-    if (ownState && (ownNumber === undefined || issueNum === undefined || ownNumber === issueNum)) {
-      const score = (item.preferred ? 4 : 0) + (ownDate ? 2 : 0) + (ownNumber === issueNum ? 1 : 0)
+    if (ownState && (ownNumber === undefined || issueNum === undefined)) {
+      const score = (item.preferred ? 4 : 0) + (ownDate ? 2 : 0)
       if (!fallback || score > fallback.score) {
         fallback = {
           state: ownState,
@@ -327,32 +324,6 @@ function findIssueSignalsInParsedJson(
 type StreamJsonFrame =
   | { isObject: true; number?: number; state?: 'open' | 'closed' | 'merged'; publishedAt?: string }
   | { isObject: false }
-
-function scanJsonStrEnd(src: string, quoteIdx: number): number {
-  let i = quoteIdx + 1
-  const n = src.length
-  while (i < n) {
-    const ch = src[i]!
-    if (ch === '\\') {
-      i += 2
-      continue
-    }
-    if (ch === '"') return i
-    i += 1
-  }
-  return -1
-}
-
-function skipJsonWs(src: string, idx: number): number {
-  let i = idx
-  const n = src.length
-  while (i < n) {
-    const ch = src[i]!
-    if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') break
-    i += 1
-  }
-  return i
-}
 
 /**
  * 严格 O(N) 流式深度感知 JSON 扫描器，专为 >256 KB 截断的 `<script type="application/json">` 块设计：
@@ -412,13 +383,13 @@ function scanTruncatedIssueJson(
       continue
     }
     if (ch === '"') {
-      const end = scanJsonStrEnd(block, i)
+      const end = scanJsonStringEnd(block, i)
       if (end === -1) break
       const top = stack[stack.length - 1]
-      const afterKey = skipJsonWs(block, end + 1)
+      const afterKey = skipWhitespace(block, end + 1)
       if (top?.isObject && afterKey < n && block[afterKey] === ':') {
         const key = block.slice(i + 1, end)
-        const valIdx = skipJsonWs(block, afterKey + 1)
+        const valIdx = skipWhitespace(block, afterKey + 1)
         if (valIdx >= n) break
         if (key === 'number') {
           let numEnd = valIdx
@@ -437,7 +408,7 @@ function scanTruncatedIssueJson(
         }
         if (key === 'state' || key === 'createdAt' || key === 'createdTime') {
           if (block[valIdx] === '"') {
-            const valEnd = scanJsonStrEnd(block, valIdx)
+            const valEnd = scanJsonStringEnd(block, valIdx)
             if (valEnd === -1) break
             const rawVal = block.slice(valIdx + 1, valEnd)
             if (key === 'state') {
@@ -535,7 +506,7 @@ function resolveRepoFromUrl(urlStr: string, fallbackOwner: string, fallbackRepo:
   return { owner: fallbackOwner, repo: fallbackRepo }
 }
 
-const CONTRIBUTE_BOILERPLATE_RE = /Contribute to\s+\S+\s+development by creating an account on GitHub\.?$/i
+const CONTRIBUTE_BOILERPLATE_RE = /\s*Contribute to\s+\S+\s+development by creating an account on GitHub\.?$/i
 
 function cleanGithubOgDescription(raw: string | undefined, fullNameRe: string, dropIfBoilerplate = false): string | undefined {
   if (!raw) return undefined
@@ -545,7 +516,7 @@ function cleanGithubOgDescription(raw: string | undefined, fullNameRe: string, d
   }
   const cleaned = raw
     .replace(new RegExp(`\\s*-\\s*${fullNameRe}$`, 'i'), '')
-    .replace(/\s*Contribute to\s+\S+\s+development by creating an account on GitHub\.?$/i, '')
+    .replace(CONTRIBUTE_BOILERPLATE_RE, '')
     .trim()
   return cleaned || undefined
 }
@@ -840,7 +811,7 @@ async function parseGithubHtml(
   }
 }
 
-export async function parseGithub(
+async function parseGithub(
   target: Extract<ExtractedTarget, { site: 'github' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
@@ -1116,10 +1087,7 @@ export const githubParser: SiteParserModule<'github'> = {
     }
 
     const subtitle = `GitHub Release · ${repoLabel}`
-    const relItems: Array<{ label: string; value: string }> = data.metrics.map((m) => ({
-      label: m.label,
-      value: m.value,
-    }))
+    const relItems: MetricItem[] = [...data.metrics]
     if (data.publishedAt) relItems.push({ label: '发布', value: data.publishedAt })
     if (data.author) relItems.push({ label: '发布者', value: data.author })
     const relRow = formatKeyValueRow(relItems, helpers)

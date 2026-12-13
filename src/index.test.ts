@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { extractManifest, normalizePlugin, validateManifest, type Keyboard, type OutgoingMessage, type ScopedDB } from '@qqbot/sdk'
 import { createMockContext, createMockSession, runButton, runCommand } from '@qqbot/sdk/testing'
-import { createReplyBudget, isMarkdownOrKeyboardRejected, replySmart } from './card.js'
+import { createReplyBudget, deliverCard, isMarkdownOrKeyboardRejected, replySmart } from './card.js'
 import { DEFAULT_CONFIG, type Config } from './config.js'
 import plugin, { SUMMARY_BUTTON_ID } from './index.js'
 import type { LLMChatRequest, LLMService } from './llm-contract.js'
@@ -136,7 +136,7 @@ function createMemoryD1(): ScopedDB {
       }
       throw new Error(`未处理的 SQL(run): ${sql}`)
     },
-    async all<T>(sql: string) {
+    async all<T>(sql: string): Promise<T[]> {
       throw new Error(`未处理的 SQL(all): ${sql}`)
     },
     async first<T>(sql: string, ...params: unknown[]) {
@@ -469,7 +469,6 @@ describe('qflarebot-plugin-link-card end-to-end', () => {
         return origLimitedReply(msg)
       },
     })
-    const { deliverCard } = await import('./card.js')
     const parsedOne = await createLinkCardService(ctxWithLlm).parseForTool('https://github.com/org/r1')
     const storedOne = await loadCard(ctxWithLlm.db, parsedOne.id!)
     const ok = await deliverCard({

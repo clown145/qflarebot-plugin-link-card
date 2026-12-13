@@ -1,7 +1,6 @@
 import { normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
-  formatDataMetricsRow,
   formatKeyValueRow,
   mapHttpStatusToParseError,
   pickAllowedHttpsImage,
@@ -27,7 +26,7 @@ type YoutubeOEmbedResponse = {
   thumbnail_url?: string
 }
 
-export async function parseYoutube(
+async function parseYoutube(
   target: Extract<ExtractedTarget, { site: 'youtube' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
@@ -113,9 +112,6 @@ export const youtubeParser: SiteParserModule<'youtube'> = {
       const row = formatKeyValueRow([{ label: '频道', value: data.author }], helpers)
       if (row) metaRows.push(row)
     }
-    const otherMetrics = data.metrics.filter((m) => m.label !== '类型')
-    const dataRow = formatDataMetricsRow(otherMetrics, helpers)
-    if (dataRow) metaRows.push(dataRow)
 
     return {
       subtitle,

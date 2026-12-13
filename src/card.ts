@@ -14,7 +14,7 @@ export const SUMMARY_BUTTON_ID = 'lc_sum'
 
 const MARKDOWN_OR_KEYBOARD_ERR_RE = /markdown|keyboard|button|模板|按钮|原生/i
 
-export interface ReplyBudget {
+interface ReplyBudget {
   /** 本次事件剩余的被动回复条数（QQ 默认上限 5） */
   remaining: number
   /** 当前事件中是否已观察到 Markdown / 键盘被平台拒收，后续消息直接降级纯文本避免重复扣额度 */
@@ -40,12 +40,11 @@ export function isMarkdownOrKeyboardRejected(res: SendResult): boolean {
   return false
 }
 
-export interface RenderedCard {
+interface RenderedCard {
   markdown: string
   plain: string
   plainWithSumHint: string
   message: OutgoingMessage
-  hasAiButton: boolean
 }
 
 function formatCodePill(raw: string): string {
@@ -164,7 +163,7 @@ export function buildLinkCardMessage(params: {
         text: plain,
       }
 
-  return { markdown, plain, plainWithSumHint, message, hasAiButton: showAiButton }
+  return { markdown, plain, plainWithSumHint, message }
 }
 
 export function buildSummaryMessage(params: {
@@ -323,8 +322,6 @@ export async function deliverCard(params: {
       })
     }
   }
-
-  if (budget.remaining <= 0) return false
 
   if (budget.markdownButtonsDenied) {
     const res = await trackedReply(session, budget, rendered.plainWithSumHint)

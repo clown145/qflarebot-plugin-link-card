@@ -6,7 +6,10 @@ import {
   formatKeyValueRow,
   mapHttpStatusToParseError,
   PLUGIN_USER_AGENT,
+  scanJsonStringEnd,
+  skipWhitespace,
   tryParseJsonObject,
+  unixSecToIsoDate,
 } from './shared.js'
 import {
   computeRemainingTimeout,
@@ -25,7 +28,7 @@ const MAX_COMMENT_NODES = 5_000
 const MAX_TOP_COMMENTS = 5
 const TOP_COMMENT_MAX_CHARS = 400
 
-const SCALAR_KEYS = new Set(['id', 'title', 'author', 'points', 'created_at', 'text', 'url', 'type'])
+const SCALAR_KEYS = new Set(['id', 'title', 'author', 'points', 'created_at', 'text', 'type'])
 
 type AlgoliaItemJson = {
   id?: number | string
@@ -34,7 +37,6 @@ type AlgoliaItemJson = {
   points?: number | null
   created_at?: string | null
   text?: string | null
-  url?: string | null
   type?: string | null
   children?: AlgoliaItemJson[] | null
 }
@@ -48,7 +50,6 @@ type FirebaseItemJson = {
   time?: number
   descendants?: number
   type?: string
-  url?: string
   deleted?: boolean
   dead?: boolean
 }
@@ -58,41 +59,8 @@ type FirebaseFetchResult =
   | { status: 'not_found' }
   | { status: 'error' }
 
-function unixSecToIsoDate(sec: unknown): string | undefined {
-  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return undefined
-  const date = new Date(sec * 1000)
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString().slice(0, 10)
-}
-
-/** 扫描 JSON 字符串字面量（从起始 `"` 到闭合 `"`），返回闭合引号下标，未闭合返回 -1 */
-function scanJsonStringEnd(src: string, quoteIdx: number): number {
-  let i = quoteIdx + 1
-  const n = src.length
-  while (i < n) {
-    const ch = src[i]!
-    if (ch === '\\') {
-      i += 2
-      continue
-    }
-    if (ch === '"') return i
-    i += 1
-  }
-  return -1
-}
-
-function skipWhitespace(src: string, idx: number): number {
-  let i = idx
-  const n = src.length
-  while (i < n) {
-    const ch = src[i]!
-    if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') break
-    i += 1
-  }
-  return i
-}
-
 /**
- * 线性扫描从 objStart 开始的 JSON 对象顶层标量字段（id / title / author / points / created_at / text / url / type）
+ * 线性扫描从 objStart 开始的 JSON 对象顶层标量字段（id / title / author / points / created_at / text / type）
  * 并定位同层 `"children": [` 起始位置；遇未闭合嵌套数组/对象或截断字符串时立即安全停止，绝不抛出异常或回溯。
  */
 function scanTopLevelObjectFields(
@@ -319,7 +287,7 @@ function countComments(children: AlgoliaItemJson[] | null | undefined): { count:
   return { count, capped: false }
 }
 
-export async function parseHackerNews(
+async function parseHackerNews(
   target: Extract<ExtractedTarget, { site: 'hackernews' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
@@ -398,7 +366,6 @@ export async function parseHackerNews(
         points: typeof item.score === 'number' ? item.score : d?.points ?? null,
         text: typeof item.text === 'string' && item.text.trim() ? item.text : d?.text ?? null,
         type: typeof item.type === 'string' && item.type.trim() ? item.type : d?.type ?? null,
-        url: typeof item.url === 'string' && item.url.trim() ? item.url : d?.url ?? null,
         children: preservedChildren,
       }
       firebasePublishedAt = unixSecToIsoDate(item.time)
@@ -490,8 +457,7 @@ export const hackernewsParser: SiteParserModule<'hackernews'> = {
   displayName: 'Hacker News',
   parse: parseHackerNews,
   formatCard(data, helpers) {
-    const cleanBadge = data.badge.replace(/^HN\s+/i, '')
-    const subtitle = `Hacker News · ${cleanBadge}`
+    const subtitle = `Hacker News · ${data.badge}`
     const metaRows: CardMetaRow[] = []
 
     const authorDateItems: Array<{ label: string; value: string }> = []

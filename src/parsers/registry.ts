@@ -18,7 +18,7 @@ import { youtubeParser } from './youtube.js'
 /**
  * 中心站点注册表：扩展新平台只需新建 `src/parsers/<site>.ts` 并在此及 `extract.ts` / `config.ts` 登记。
  */
-export const SITE_PARSERS: { [K in SiteKind]: SiteParserModule<K> } = {
+const SITE_PARSERS: { [K in SiteKind]: SiteParserModule<K> } = {
   github: githubParser,
   arxiv: arxivParser,
   twitter: twitterParser,

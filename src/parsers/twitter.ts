@@ -7,6 +7,7 @@ import {
   pickAllowedHttpsImage,
   PLUGIN_USER_AGENT,
   tryParseJsonObject,
+  unixSecToIsoDate,
 } from './shared.js'
 import {
   computeRemainingTimeout,
@@ -85,17 +86,12 @@ type FxTwitterTweet = {
 
 type FxTwitterResponse = {
   code?: number
-  message?: string
   tweet?: FxTwitterTweet
 }
 
 function formatPublishedDate(timestamp?: number, createdAt?: string): string | undefined {
-  if (typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0) {
-    const date = new Date(timestamp * 1000)
-    if (!Number.isNaN(date.getTime())) {
-      return date.toISOString().slice(0, 10)
-    }
-  }
+  const fromTs = unixSecToIsoDate(timestamp)
+  if (fromTs) return fromTs
   if (typeof createdAt === 'string' && createdAt.trim()) {
     const iso = extractIsoDate(createdAt)
     if (iso) return iso
@@ -107,7 +103,7 @@ function formatPublishedDate(timestamp?: number, createdAt?: string): string | u
   return undefined
 }
 
-export async function parseTwitter(
+async function parseTwitter(
   target: Extract<ExtractedTarget, { site: 'twitter' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {

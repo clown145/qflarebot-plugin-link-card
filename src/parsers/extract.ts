@@ -1,5 +1,5 @@
 import type { Config, SiteKind } from '../config.js'
-import { GITHUB_RESERVED_OWNERS, WIKI_LANG_PATTERN } from './shared.js'
+import { CRATE_NAME_RE, GITHUB_RESERVED_OWNERS, PYPI_PKG_RE, WIKI_LANG_PATTERN } from './shared.js'
 import type { ExtractedTarget } from './types.js'
 
 /**
@@ -17,8 +17,6 @@ const GITLAB_RESERVED_ROOTS = new Set([
 
 const BANGUMI_HOSTS = new Set(['bgm.tv', 'www.bgm.tv', 'bangumi.tv', 'www.bangumi.tv', 'chii.in', 'www.chii.in'])
 const NPM_PKG_SEG_RE = /^[a-z0-9][a-z0-9._-]{0,100}$/i
-const PYPI_PKG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,100}[A-Za-z0-9])?$/
-const CRATE_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const GITLAB_SEG_RE = /^[A-Za-z0-9_.-]{1,100}$/
 
 /** Hugging Face 顶级非模型路径黑名单 */
@@ -550,11 +548,9 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
   return null
 }
 
-export interface ExtractOptions {
+interface ExtractOptions {
   /** 覆盖最大提取条数（例如 `/link sum` 仅取 1 条） */
   limit?: number
-  /** 为 true 时忽略 `config.enabled_sites`（用于显式诊断） */
-  ignoreEnabledSites?: boolean
 }
 
 interface PositionedMatch {
@@ -578,7 +574,7 @@ export function extractTargets(text: string, config: Config, options: ExtractOpt
   while ((m = URL_EXTRACT_RE.exec(text)) !== null) {
     urlSpans.push([m.index, m.index + m[0].length])
     const target = parseUrlTarget(m[0])
-    if (target && (options.ignoreEnabledSites || enabled.has(target.site))) {
+    if (target && enabled.has(target.site)) {
       found.push({ index: m.index, target })
     }
   }
@@ -586,7 +582,7 @@ export function extractTargets(text: string, config: Config, options: ExtractOpt
   const insideUrl = (pos: number) => urlSpans.some(([start, end]) => pos >= start && pos < end)
 
   // 裸 arXiv 编号（如 arXiv:2501.12948v2 或 arXiv:hep-th/9901001）
-  if (config.parse_bare_arxiv && (options.ignoreEnabledSites || enabled.has('arxiv'))) {
+  if (config.parse_bare_arxiv && enabled.has('arxiv')) {
     const arxivRe = /\barXiv:\s*(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Za-z-]+)?\/\d{7}(?:v\d+)?)\b/gi
     while ((m = arxivRe.exec(text)) !== null) {
       if (insideUrl(m.index)) continue

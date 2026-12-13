@@ -24,7 +24,7 @@ export interface LLMChatRequest {
   extra_body?: Record<string, unknown>
 }
 
-export interface LLMUsage {
+interface LLMUsage {
   input_tokens?: number
   output_tokens?: number
   total_tokens?: number
@@ -67,12 +67,16 @@ export function getOptionalLLM(ctx: Pick<PluginContext<unknown>, 'service'>): LL
   }
 }
 
+/** 从跨插件错误对象中安全读取字符串错误码（不依赖 instanceof）。 */
+export function getErrorCode(err: unknown): string | undefined {
+  return typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+    ? (err as { code: string }).code
+    : undefined
+}
+
 /** 从跨插件错误对象中安全读取错误码与中文说明（不依赖 instanceof）。 */
 export function describeLLMError(err: unknown): string {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-      ? (err as { code: string }).code
-      : undefined
+  const code = getErrorCode(err)
   const message = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
 
   switch (code) {

@@ -120,24 +120,24 @@ export interface MetricItem {
   value: string
 }
 
-export interface GithubExtraMeta {
+interface GithubExtraMeta {
   owner: string
   repo: string
   kind: 'repo' | 'issue' | 'pull' | 'release'
   defaultBranch?: string
 }
 
-export interface HuggingFaceExtraMeta {
+interface HuggingFaceExtraMeta {
   kind: 'model' | 'dataset' | 'space' | 'paper'
   repoId?: string
 }
 
-export interface NpmExtraMeta {
+interface NpmExtraMeta {
   pkg: string
   version: string
 }
 
-export interface GitlabExtraMeta {
+interface GitlabExtraMeta {
   projectPath: string
   kind: 'project' | 'issue' | 'merge_request'
   defaultBranch?: string
@@ -186,7 +186,7 @@ export interface CardFormatHelpers {
   formatTagPills(category: string): { md: string; plain: string }
 }
 
-export interface SiteCardSpec {
+interface SiteCardSpec {
   subtitle: string
   summarySubtitle: string
   metaRows: CardMetaRow[]

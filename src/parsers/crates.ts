@@ -1,10 +1,13 @@
 import { clipText, formatCompactCount, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
+  collectUniqueTags,
+  CRATE_NAME_RE,
   extractIsoDate,
   formatDataMetricsRow,
   formatTagPillsRow,
   mapHttpStatusToParseError,
+  pickNonEmptyString,
   PLUGIN_USER_AGENT,
   tryParseJsonObject,
 } from './shared.js'
@@ -20,7 +23,6 @@ import {
 } from './types.js'
 
 const CRATES_API_MAX_BYTES = 64 * 1024
-const CRATE_NAME_RE = /^[A-Za-z0-9_-]{1,100}$/
 
 type CratesCrateJson = {
   id?: string | null
@@ -49,15 +51,6 @@ type CratesResponseJson = {
   crate?: CratesCrateJson | null
   versions?: unknown
   keywords?: unknown
-}
-
-function pickNonEmptyString(...values: unknown[]): string | undefined {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim()) {
-      return value.trim()
-    }
-  }
-  return undefined
 }
 
 function extractCrateVersion(c: CratesCrateJson, versions: unknown): string | undefined {
@@ -95,42 +88,24 @@ function extractCrateKeywords(
   topKeywords: unknown,
   crateName: string,
 ): string | undefined {
-  const excluded = crateName.trim().toLowerCase()
-  const out: string[] = []
-  const seen = new Set<string>()
-
-  const pushKeyword = (raw: unknown) => {
-    if (out.length >= 5) return
-    if (typeof raw !== 'string') return
-    const kw = raw.trim()
-    if (!kw) return
-    const lower = kw.toLowerCase()
-    if (lower === excluded || seen.has(lower)) return
-    seen.add(lower)
-    out.push(kw)
-  }
-
+  const candidates: unknown[] = []
   if (Array.isArray(crateKeywords)) {
-    for (const item of crateKeywords) {
-      pushKeyword(item)
-    }
+    candidates.push(...crateKeywords)
   }
-
   if (Array.isArray(topKeywords)) {
     for (const item of topKeywords) {
       if (typeof item === 'string') {
-        pushKeyword(item)
+        candidates.push(item)
       } else if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
         const rec = item as CratesKeywordJson
-        pushKeyword(pickNonEmptyString(rec.keyword, rec.id))
+        candidates.push(pickNonEmptyString(rec.keyword, rec.id))
       }
     }
   }
-
-  return out.length > 0 ? out.join(' / ') : undefined
+  return collectUniqueTags(candidates, { limit: 5, exclude: [crateName] })
 }
 
-export async function parseCrates(
+async function parseCrates(
   target: Extract<ExtractedTarget, { site: 'crates' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {

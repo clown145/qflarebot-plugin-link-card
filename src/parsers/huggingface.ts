@@ -2,6 +2,7 @@ import { clipText, formatCompactCount, normalizeSingleLine, stripHtml } from '..
 import { fetchSafeText } from '../http.js'
 import {
   cleanReadmeForSummary,
+  collectUniqueTags,
   extractIsoDate,
   formatAuthorList,
   formatDataMetricsRow,
@@ -120,27 +121,12 @@ function extractDisplayTags(
   exclude: ReadonlyArray<string | null | undefined> = [],
 ): string | undefined {
   if (!Array.isArray(tags)) return undefined
-  const excluded = new Set(
-    exclude
-      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      .map((v) => v.trim().toLowerCase()),
-  )
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const raw of tags) {
-    if (typeof raw !== 'string') continue
-    const tag = raw.trim()
-    if (!tag) continue
-    const lower = tag.toLowerCase()
-    if (excluded.has(lower)) continue
-    if (IGNORED_TAG_EXACT.has(lower)) continue
-    if (IGNORED_TAG_PREFIXES.some((prefix) => lower.startsWith(prefix))) continue
-    if (seen.has(lower)) continue
-    seen.add(lower)
-    out.push(tag)
-    if (out.length >= 5) break
-  }
-  return out.length > 0 ? out.join(' / ') : undefined
+  return collectUniqueTags(tags, {
+    limit: 5,
+    exclude,
+    skip: (lower) =>
+      IGNORED_TAG_EXACT.has(lower) || IGNORED_TAG_PREFIXES.some((prefix) => lower.startsWith(prefix)),
+  })
 }
 
 function cleanHfDescription(raw: unknown): string | undefined {
@@ -190,7 +176,7 @@ async function fetchHfJson<T extends Record<string, unknown>>(
   return parsed
 }
 
-export async function parseHuggingFace(
+async function parseHuggingFace(
   target: Extract<ExtractedTarget, { site: 'huggingface' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
@@ -420,8 +406,7 @@ export const huggingfaceParser: SiteParserModule<'huggingface'> = {
     const hfKind = data.hfMeta?.kind ?? 'model'
     const kindLabel =
       hfKind === 'dataset' ? '数据集' : hfKind === 'space' ? 'Space' : hfKind === 'paper' ? '论文' : '模型'
-    const cleanId =
-      data.hfMeta?.repoId ?? data.badge.replace(/^(?:Paper|Model|Dataset|Space)\s*·\s*/i, '')
+    const cleanId = data.hfMeta?.repoId ?? data.badge
 
     const subtitle =
       hfKind === 'paper'

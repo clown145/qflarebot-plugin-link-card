@@ -2,6 +2,7 @@ import { clipText, formatCompactCount, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
   cleanReadmeForSummary,
+  collectUniqueTags,
   formatDataMetricsRow,
   formatKeyValueRow,
   formatTagPillsRow,
@@ -15,7 +16,6 @@ import {
   type CardMetaRow,
   type ExtractedTarget,
   type MetricItem,
-  type NpmExtraMeta,
   type ParsedLinkData,
   type ParseRuntimeOptions,
   type SiteParserModule,
@@ -32,15 +32,12 @@ type NpmAuthorJson =
   | string
   | {
       name?: unknown
-      email?: unknown
-      url?: unknown
     }
 
 type NpmLicenseJson =
   | string
   | {
       type?: unknown
-      url?: unknown
     }
 
 type NpmPackageLatestJson = {
@@ -132,20 +129,7 @@ function extractNpmLicense(raw: NpmLicenseJson | null | undefined): string | und
 
 function extractNpmKeywords(raw: unknown, pkgName: string): string | undefined {
   if (!Array.isArray(raw)) return undefined
-  const excluded = pkgName.toLowerCase()
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const item of raw) {
-    if (typeof item !== 'string') continue
-    const tag = normalizeSingleLine(item, 40)
-    if (!tag) continue
-    const lower = tag.toLowerCase()
-    if (lower === excluded || seen.has(lower)) continue
-    seen.add(lower)
-    out.push(tag)
-    if (out.length >= 5) break
-  }
-  return out.length > 0 ? out.join(' / ') : undefined
+  return collectUniqueTags(raw, { limit: 5, maxChars: 40, exclude: [pkgName] })
 }
 
 async function fetchWeeklyDownloads(
@@ -180,7 +164,7 @@ async function fetchWeeklyDownloads(
   }
 }
 
-export async function parseNpm(
+async function parseNpm(
   target: Extract<ExtractedTarget, { site: 'npm' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
@@ -239,11 +223,11 @@ export async function parseNpm(
 
   const metrics: MetricItem[] = []
   if (displayVersion) metrics.push({ label: '版本', value: displayVersion })
-  const weeklyLabel = weeklyDownloads && weeklyDownloads > 0 ? formatCompactCount(weeklyDownloads) : undefined
+  const weeklyLabel = formatCompactCount(weeklyDownloads)
   if (weeklyLabel) metrics.push({ label: '周下载', value: weeklyLabel })
   if (license) metrics.push({ label: '协议', value: license })
 
-  const npmMeta: NpmExtraMeta | undefined =
+  const npmMeta =
     rawVersion && isSafeNpmVersion(rawVersion) ? { pkg: name, version: rawVersion } : undefined
   const canonicalPkgPath = encodeNpmPkgPath(name) ?? encodeURIComponent(name)
 

@@ -2,6 +2,7 @@ import { clipText, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
   cleanReadmeForSummary,
+  collectUniqueTags,
   extractTopLevelJsonSubObject,
   formatAuthorList,
   formatDataMetricsRow,
@@ -9,6 +10,7 @@ import {
   formatTagPillsRow,
   mapHttpStatusToParseError,
   PLUGIN_USER_AGENT,
+  PYPI_PKG_RE,
   tryParseJsonObject,
 } from './shared.js'
 import {
@@ -23,7 +25,6 @@ import {
 } from './types.js'
 
 const PYPI_API_MAX_BYTES = 256 * 1024
-const PYPI_PKG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,100}[A-Za-z0-9])?$/
 const OSI_LICENSE_PREFIX = 'license :: osi approved :: '
 // 严格 O(N) 邮箱判定（域名标签排除 `.` 以避免回溯）
 const BARE_EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/
@@ -175,22 +176,10 @@ function extractPypiKeywords(raw: unknown, pkgName: string): string | undefined 
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()
   if (!trimmed || isPlaceholderUnknown(trimmed)) return undefined
-  const excluded = pkgName.toLowerCase()
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const token of trimmed.split(/[,;\s]+/)) {
-    const tag = normalizeSingleLine(token, 40)
-    if (!tag) continue
-    const lower = tag.toLowerCase()
-    if (lower === excluded || seen.has(lower)) continue
-    seen.add(lower)
-    out.push(tag)
-    if (out.length >= 5) break
-  }
-  return out.length > 0 ? out.join(' / ') : undefined
+  return collectUniqueTags(trimmed.split(/[,;\s]+/), { limit: 5, maxChars: 40, exclude: [pkgName] })
 }
 
-export async function parsePypi(
+async function parsePypi(
   target: Extract<ExtractedTarget, { site: 'pypi' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {

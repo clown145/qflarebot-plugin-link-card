@@ -5,7 +5,7 @@ import { CONFIG_SCHEMA, DEFAULT_CONFIG, resolveConfig, type Config } from './con
 import { getOptionalLLM } from './llm-contract.js'
 import { extractTargets, ParseError, URL_TRIGGER_REGEX_PATTERN } from './parsers/index.js'
 import { createRoutes } from './routes.js'
-import { createLinkCardService, type LinkCardService, type ToolParseOutput } from './service.js'
+import { createLinkCardService, type ToolParseOutput } from './service.js'
 import { initStore, isCooldownActive, purgeExpiredRecords, setCooldown } from './store.js'
 import { runSummaryFlow } from './summarize.js'
 import { cardIdFromKey, isValidCardId, UnsafeUrlError } from './url-safety.js'

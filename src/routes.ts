@@ -1,11 +1,11 @@
 import type { Route } from '@qqbot/sdk'
 import { resolveConfig, type Config } from './config.js'
-import { DEFAULT_USER_AGENT } from './http.js'
-import { getProxyImageHostSuffixes } from './parsers/registry.js'
+import { DEFAULT_USER_AGENT, isRedirectStatus } from './http.js'
+import { getProxyImageHostSuffixes } from './parsers/index.js'
 import { loadCard } from './store.js'
 import { assertSafePublicUrl, isValidCardId, UnsafeUrlError } from './url-safety.js'
 
-export const MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024
+const MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024
 const MAX_REDIRECTS = 3
 
 /** 仅放行 QQ 富媒体支持的常见光栅图类型，显式拒绝 image/svg+xml 与 image/avif */
@@ -16,10 +16,6 @@ const ALLOWED_IMAGE_TYPES = new Set([
   'image/webp',
   'image/gif',
 ])
-
-function isRedirect(status: number): boolean {
-  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308
-}
 
 function isAllowedProxyHost(hostname: string): boolean {
   const host = hostname.replace(/\.+$/, '').toLowerCase()
@@ -128,7 +124,7 @@ export function createRoutes(fetchImpl?: typeof fetch, maxBytes = MAX_PROXY_IMAG
               signal: controller.signal,
             })
 
-            if (isRedirect(attempt.status)) {
+            if (isRedirectStatus(attempt.status)) {
               const loc = attempt.headers.get('location')
               await attempt.body?.cancel().catch(() => {})
               if (!loc || hop === MAX_REDIRECTS) {

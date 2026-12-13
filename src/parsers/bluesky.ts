@@ -24,46 +24,37 @@ const PROXY_IMAGE_HOST_SUFFIXES = ['.bsky.app', '.bsky.network'] as const
 type BskyImageView = {
   thumb?: string
   fullsize?: string
-  alt?: string
 }
 
 type BskyExternalView = {
-  uri?: string
   title?: string
   description?: string
   thumb?: string
 }
 
 type BskyAuthorView = {
-  did?: string
   handle?: string
   displayName?: string
 }
 
 type BskyQuotedRecordView = {
-  $type?: string
   author?: BskyAuthorView
   value?: {
     text?: string
-    createdAt?: string
   }
   record?: {
-    $type?: string
     author?: BskyAuthorView
     value?: {
       text?: string
-      createdAt?: string
     }
   }
 }
 
 type BskyEmbedView = {
-  $type?: string
   images?: BskyImageView[]
   external?: BskyExternalView
   thumbnail?: string
   media?: {
-    $type?: string
     images?: BskyImageView[]
     external?: BskyExternalView
     thumbnail?: string
@@ -72,7 +63,6 @@ type BskyEmbedView = {
 }
 
 type BskyPostView = {
-  uri?: string
   author?: BskyAuthorView
   record?: {
     text?: string
@@ -87,7 +77,6 @@ type BskyPostView = {
 type BskyPostThreadJson = {
   thread?: {
     $type?: string
-    notFound?: boolean
     blocked?: boolean
     post?: BskyPostView
   }
@@ -110,7 +99,7 @@ function extractBskyCoverUrl(embed: BskyEmbedView | undefined): string | undefin
   )
 }
 
-export async function parseBluesky(
+async function parseBluesky(
   target: Extract<ExtractedTarget, { site: 'bluesky' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {

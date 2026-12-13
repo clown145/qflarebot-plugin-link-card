@@ -1,5 +1,4 @@
 import type { PluginDB } from '@qqbot/sdk'
-import type { SiteKind } from './config.js'
 import type { ParsedLinkData } from './parsers/types.js'
 import { isValidCardId } from './url-safety.js'
 
@@ -7,7 +6,7 @@ import { isValidCardId } from './url-safety.js'
  * D1 表结构：两张表均采用 WITHOUT ROWID 且不建额外二级索引，
  * 每次插入/更新严格只计 1 行写入，最大程度节省 Cloudflare D1 免费版 10 万行/天预算。
  */
-export const SCHEMA_SQL = `
+const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS {cards} (
   id TEXT PRIMARY KEY,
   site TEXT NOT NULL,
@@ -33,24 +32,18 @@ export interface SummaryMeta {
 
 export interface StoredCard {
   id: string
-  site: SiteKind
-  canonicalUrl: string
   data: ParsedLinkData
   summary: string | null
   summaryMeta: SummaryMeta | null
-  summarizingUntil: number
   updatedAt: number
   expiresAt: number
 }
 
 interface CardRow {
   id: string
-  site: SiteKind
-  canonical_url: string
   data_json: string
   summary: string | null
   summary_meta: string | null
-  summarizing_until: number
   updated_at: number
   expires_at: number
 }
@@ -71,12 +64,9 @@ export async function loadCard(db: PluginDB, id: string, now = Date.now()): Prom
     const summaryMeta = row.summary_meta ? (JSON.parse(row.summary_meta) as SummaryMeta) : null
     return {
       id: row.id,
-      site: row.site,
-      canonicalUrl: row.canonical_url,
       data,
       summary: row.summary,
       summaryMeta,
-      summarizingUntil: row.summarizing_until,
       updatedAt: row.updated_at,
       expiresAt: row.expires_at,
     }
@@ -108,17 +98,14 @@ export async function saveCardData(
     now,
     expiresAt,
   )
-  // 回读合并后的真实行，确保冲突更新保留的 summary / summaryMeta / summarizingUntil / expiresAt 准确返回给调用方
+  // 回读合并后的真实行，确保冲突更新保留的 summary / summaryMeta / expiresAt 准确返回给调用方
   const saved = await loadCard(db, id, now)
   if (saved) return saved
   return {
     id,
-    site: data.site,
-    canonicalUrl: data.canonicalUrl,
     data,
     summary: null,
     summaryMeta: null,
-    summarizingUntil: 0,
     updatedAt: now,
     expiresAt,
   }

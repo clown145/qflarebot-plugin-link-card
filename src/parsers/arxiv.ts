@@ -20,7 +20,7 @@ import {
 
 const AUTHOR_CAP = 20
 
-export async function parseArxiv(
+async function parseArxiv(
   target: Extract<ExtractedTarget, { site: 'arxiv' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
@@ -116,8 +116,7 @@ export const arxivParser: SiteParserModule<'arxiv'> = {
       const row = formatKeyValueRow([{ label: '作者', value: data.author }], helpers)
       if (row) metaRows.push(row)
     }
-    const displayMetrics = data.metrics.filter((m) => m.label !== '作者')
-    const metricRow = formatKeyValueRow(displayMetrics, helpers)
+    const metricRow = formatKeyValueRow(data.metrics, helpers)
     if (metricRow) metaRows.push(metricRow)
 
     if (data.category) {

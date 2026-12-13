@@ -39,7 +39,7 @@ type WikipediaSummaryJson = {
   timestamp?: string
 }
 
-export async function parseWikipedia(
+async function parseWikipedia(
   target: Extract<ExtractedTarget, { site: 'wikipedia' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {

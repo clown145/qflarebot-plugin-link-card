@@ -4,6 +4,7 @@ import type { Config } from './config.js'
 import { clipText, sanitizeSummaryForQQ } from './html.js'
 import {
   describeLLMError,
+  getErrorCode,
   getOptionalLLM,
   type LLMChatMessage,
   type LLMChatRequest,
@@ -67,12 +68,6 @@ function planThinkingTuning(resolved: LLMResolvedModel | null): ThinkingTuning {
   return { isThinking: true }
 }
 
-function getErrorCode(err: unknown): string | undefined {
-  return typeof err === 'object' && err !== null && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-    ? (err as { code: string }).code
-    : undefined
-}
-
 async function resolveTargetModel(llm: LLMService, alias: string): Promise<LLMResolvedModel | null> {
   if (typeof llm.resolve !== 'function') return null
   try {
@@ -95,7 +90,7 @@ function buildSystemPrompt(data: ParsedLinkData, extraPrompt: string): string {
   return rules.join('\n')
 }
 
-export function buildUserContent(data: ParsedLinkData, extraContext?: string): string {
+function buildUserContent(data: ParsedLinkData, extraContext?: string): string {
   const lines: string[] = [
     `平台：${data.siteLabel}（${data.badge}）`,
     `标题：${data.title}`,
@@ -121,7 +116,7 @@ export function buildUserContent(data: ParsedLinkData, extraContext?: string): s
   return lines.join('\n')
 }
 
-export interface SummarizeOptions {
+interface SummarizeOptions {
   session: Session
   ctx: PluginContext<Config>
   config: Config
@@ -130,8 +125,6 @@ export interface SummarizeOptions {
   fromButton: boolean
   /** 外部事件共享截止时间戳（例如 `/link sum <url>` 先解析再总结时扣除已耗时间） */
   deadline?: number
-  signal?: AbortSignal
-  fetchImpl?: typeof fetch
   now?: number
 }
 
@@ -234,8 +227,6 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
       extraContext = await siteParser.fetchExtraContext(card.data, {
         config,
         deadline: Math.min(deadline - 6_000, Date.now() + 4_000),
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       })
     }
 
@@ -263,7 +254,6 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
       temperature: 0.3,
       max_tokens: effectiveMaxTokens,
       timeout_ms: Math.min(MAX_LLM_TIMEOUT_MS, remainingMs),
-      ...(options.signal ? { signal: options.signal } : {}),
     }
 
     const tunedReq: LLMChatRequest = {

@@ -1,6 +1,7 @@
 import { clipText, normalizeSingleLine } from '../html.js'
 import { fetchSafeText } from '../http.js'
 import {
+  collectUniqueTags,
   extractIsoDate,
   formatDataMetricsRow,
   formatTagPillsRow,
@@ -34,12 +35,9 @@ const SUBJECT_TYPE_LABELS: Record<number, string> = {
 
 type BangumiTag = {
   name?: string
-  count?: number
 }
 
 type BangumiImages = {
-  small?: string
-  grid?: string
   large?: string
   medium?: string
   common?: string
@@ -47,7 +45,6 @@ type BangumiImages = {
 
 type BangumiRating = {
   rank?: number
-  total?: number
   score?: number
 }
 
@@ -75,24 +72,13 @@ function mapSubjectType(type: unknown): string {
 
 function extractTopTags(rawTags: unknown): string | undefined {
   if (!Array.isArray(rawTags)) return undefined
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const item of rawTags) {
-    if (!item || typeof item !== 'object') continue
-    const rawName = (item as BangumiTag).name
-    if (typeof rawName !== 'string') continue
-    const name = normalizeSingleLine(rawName, 40)
-    if (!name) continue
-    const key = name.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(name)
-    if (out.length >= 5) break
-  }
-  return out.length > 0 ? out.join(' / ') : undefined
+  return collectUniqueTags(
+    rawTags.map((item) => (item && typeof item === 'object' ? (item as BangumiTag).name : undefined)),
+    { limit: 5, maxChars: 40 },
+  )
 }
 
-export async function parseBangumi(
+async function parseBangumi(
   target: Extract<ExtractedTarget, { site: 'bangumi' }>,
   options: ParseRuntimeOptions,
 ): Promise<ParsedLinkData> {
@@ -218,16 +204,10 @@ export const bangumiParser: SiteParserModule<'bangumi'> = {
   parse: parseBangumi,
   formatCard(data, helpers) {
     const typeLabel = data.metrics.find((m) => m.label === '类型')?.value || '条目'
-    const subjectBadge = data.badge.startsWith('#')
-      ? data.badge
-      : /^bangumi:subject:(\d+)$/.test(data.canonicalKey)
-        ? `#${data.canonicalKey.slice('bangumi:subject:'.length)}`
-        : data.badge
-
     const subtitle = data.publishedAt
       ? `Bangumi ${typeLabel} · ${data.publishedAt}`
       : `Bangumi ${typeLabel}`
-    const summarySubtitle = `Bangumi · ${typeLabel} ${subjectBadge}`
+    const summarySubtitle = `Bangumi · ${typeLabel} ${data.badge}`
 
     const metaRows: CardMetaRow[] = []
     const displayMetrics = data.metrics.filter((m) => m.label !== '类型')
