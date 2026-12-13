@@ -1,6 +1,6 @@
 {
   "name": "link-card",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "apiVersion": 5,
   "permissions": [
     "net",
@@ -36,7 +36,7 @@
   ],
   "regex": [
     {
-      "pattern": "(?:https?:\\/\\/(?:(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|mobile\\.)?(?:x|twitter)\\.com|(?:www\\.)?(?:fxtwitter|vxtwitter|fixupx|fixvx)\\.com)\\/(?:i\\/web|[A-Za-z0-9_]+)\\/status\\/\\d+|(?:(?:www\\.|m\\.)?youtube\\.com\\/(?:watch\\?[^\\s]*v=[A-Za-z0-9_-]{11}|(?:shorts|live)\\/[A-Za-z0-9_-]{11})|youtu\\.be\\/[A-Za-z0-9_-]{11})|(?:www\\.)?huggingface\\.co\\/(?:(?:datasets|spaces)\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|papers\\/\\d{4}\\.\\d{4,5}|[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|news\\.ycombinator\\.com\\/item\\?[^\\s]*id=\\d+|[a-z]{2,12}(?:-[a-z]{2,12}){0,2}(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/[^\\s#?]+|(?:www\\.)?bsky\\.app\\/profile\\/[^\\s\\/]+\\/post\\/[A-Za-z0-9]+)|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)",
+      "pattern": "(?:https?:\\/\\/(?:(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|mobile\\.)?(?:x|twitter)\\.com|(?:www\\.)?(?:fxtwitter|vxtwitter|fixupx|fixvx)\\.com)\\/(?:i\\/web|[A-Za-z0-9_]+)\\/status\\/\\d+|(?:(?:www\\.|m\\.)?youtube\\.com\\/(?:watch\\?[^\\s]*v=[A-Za-z0-9_-]{11}|(?:shorts|live)\\/[A-Za-z0-9_-]{11})|youtu\\.be\\/[A-Za-z0-9_-]{11})|(?:www\\.)?huggingface\\.co\\/(?:(?:datasets|spaces)\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|papers\\/\\d{4}\\.\\d{4,5}|[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|news\\.ycombinator\\.com\\/item\\?[^\\s]*id=\\d+|[a-z]{2,12}(?:-[a-z]{2,12}){0,2}(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/[^\\s#?]+|(?:www\\.)?bsky\\.app\\/profile\\/[^\\s\\/]+\\/post\\/[A-Za-z0-9]+|(?:(?:www\\.)?(?:bgm|bangumi)\\.tv|(?:www\\.)?chii\\.in)\\/subject\\/\\d+|open\\.spotify\\.com\\/(?:intl-[a-z-]+\\/)?(?:track|album|playlist|episode|show|artist)\\/[A-Za-z0-9]{16,32}|(?:www\\.)?npmjs\\.com\\/package\\/(?:@[A-Za-z0-9._-]+\\/)?[A-Za-z0-9._-]+|(?:www\\.)?pypi\\.org\\/project\\/[A-Za-z0-9._-]+|(?:www\\.)?crates\\.io\\/crates\\/[A-Za-z0-9_-]+|(?:www\\.)?gitlab\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)",
       "flags": "i",
       "priority": 0,
       "block": false
@@ -67,7 +67,7 @@
   ],
   "durableObjects": [],
   "displayName": "智能链接卡片",
-  "description": "自动解析 GitHub、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky 链接并发送精炼卡片，内嵌按需「AI 总结」按钮与海外图床代理",
+  "description": "自动解析 GitHub、GitLab、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky、Bangumi、Spotify、npm、PyPI、crates.io 链接并发送精炼卡片，内嵌按需「AI 总结」按钮与海外图床代理",
   "configSchema": {
     "type": "object",
     "properties": {
@@ -114,6 +114,30 @@
             {
               "const": "bluesky",
               "title": "Bluesky（帖文 / 配图）"
+            },
+            {
+              "const": "bangumi",
+              "title": "Bangumi 番组计划（动画 / 游戏 / 书籍 / 音乐条目）"
+            },
+            {
+              "const": "spotify",
+              "title": "Spotify（单曲 / 专辑 / 歌单 / 播客）"
+            },
+            {
+              "const": "npm",
+              "title": "npm（JavaScript / TypeScript 包）"
+            },
+            {
+              "const": "pypi",
+              "title": "PyPI（Python 包）"
+            },
+            {
+              "const": "crates",
+              "title": "crates.io（Rust Crate）"
+            },
+            {
+              "const": "gitlab",
+              "title": "GitLab（仓库 / Issue / MR）"
             }
           ]
         },
@@ -125,7 +149,13 @@
           "huggingface",
           "hackernews",
           "wikipedia",
-          "bluesky"
+          "bluesky",
+          "bangumi",
+          "spotify",
+          "npm",
+          "pypi",
+          "crates",
+          "gitlab"
         ]
       },
       "parse_bare_arxiv": {
@@ -162,7 +192,7 @@
           }
         ],
         "title": "卡片形态",
-        "description": "QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。注意：X / YouTube / Wikipedia / Bluesky 等海外图床封面需 Bot 已配置 `publicUrl` 才能经 Worker 代理发送。",
+        "description": "QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。注意：X / YouTube / Wikipedia / Bluesky / Bangumi / Spotify 等海外图床封面需 Bot 已配置 `publicUrl` 才能经 Worker 代理发送。",
         "default": "image_and_card"
       },
       "abstract_max_chars": {
@@ -255,7 +285,13 @@
       "huggingface",
       "hackernews",
       "wikipedia",
-      "bluesky"
+      "bluesky",
+      "bangumi",
+      "spotify",
+      "npm",
+      "pypi",
+      "crates",
+      "gitlab"
     ],
     "parse_bare_arxiv": true,
     "max_links_per_message": 1,
@@ -276,7 +312,7 @@
       "name": "parse",
       "service": "link-card",
       "method": "parseForTool",
-      "description": "解析 GitHub、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia 或 Bluesky 链接，返回标题、作者、关键指标与摘要正文。仅执行只读外部查询，不会向会话发送消息。",
+      "description": "解析 GitHub、GitLab、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky、Bangumi、Spotify、npm、PyPI 或 crates.io 链接，返回标题、作者、关键指标与摘要正文。仅执行只读外部查询，不会向会话发送消息。",
       "permission": "member",
       "sideEffect": "none",
       "version": 1,

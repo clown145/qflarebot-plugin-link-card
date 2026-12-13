@@ -71,6 +71,49 @@ export type ExtractedTarget =
       rawUrl: string
       dedupeKey: string
     }
+  | {
+      site: 'bangumi'
+      kind: 'subject'
+      subjectId: string
+      rawUrl: string
+      dedupeKey: string
+    }
+  | {
+      site: 'spotify'
+      kind: 'track' | 'album' | 'playlist' | 'episode' | 'show' | 'artist'
+      spotifyId: string
+      rawUrl: string
+      dedupeKey: string
+    }
+  | {
+      site: 'npm'
+      kind: 'package'
+      pkg: string
+      rawUrl: string
+      dedupeKey: string
+    }
+  | {
+      site: 'pypi'
+      kind: 'package'
+      pkg: string
+      rawUrl: string
+      dedupeKey: string
+    }
+  | {
+      site: 'crates'
+      kind: 'crate'
+      name: string
+      rawUrl: string
+      dedupeKey: string
+    }
+  | {
+      site: 'gitlab'
+      kind: 'project' | 'issue' | 'merge_request'
+      projectPath: string
+      iid?: number
+      rawUrl: string
+      dedupeKey: string
+    }
 
 export interface MetricItem {
   label: string
@@ -87,6 +130,17 @@ export interface GithubExtraMeta {
 export interface HuggingFaceExtraMeta {
   kind: 'model' | 'dataset' | 'space' | 'paper'
   repoId?: string
+}
+
+export interface NpmExtraMeta {
+  pkg: string
+  version: string
+}
+
+export interface GitlabExtraMeta {
+  projectPath: string
+  kind: 'project' | 'issue' | 'merge_request'
+  defaultBranch?: string
 }
 
 export interface ParsedLinkData {
@@ -110,6 +164,10 @@ export interface ParsedLinkData {
   githubMeta?: GithubExtraMeta
   /** Hugging Face 元信息，供点击 AI 总结时按需拉取模型卡/数据集卡 README */
   hfMeta?: HuggingFaceExtraMeta
+  /** npm 包元信息，供点击 AI 总结时按需拉取 README */
+  npmMeta?: NpmExtraMeta
+  /** GitLab 项目元信息，供点击 AI 总结时按需拉取 README */
+  gitlabMeta?: GitlabExtraMeta
   coverUrl?: string
   /** 是否需要通过 Worker `/p/link-card/img/:id` 代理拉图（如国内 QQ 服务器直连不到的海外图床） */
   coverNeedsProxy?: boolean
@@ -153,7 +211,7 @@ export interface SiteParserModule<K extends SiteKind = SiteKind> {
   /** 该站点需要经 Worker `/img/:id` 代理拉图的官方图床后缀（如 `.twimg.com`） */
   readonly proxyImageHostSuffixes?: readonly string[]
   parse(target: Extract<ExtractedTarget, { site: K }>, options: ParseRuntimeOptions): Promise<ParsedLinkData>
-  /** 点击「AI 总结」时按需补抓语料（如 GitHub / HuggingFace README）；未实现则零二次请求 */
+  /** 点击「AI 总结」时按需补抓语料（如 GitHub / GitLab / HuggingFace / npm README）；未实现则零二次请求 */
   fetchExtraContext?(data: ParsedLinkData, options: ParseRuntimeOptions): Promise<string | undefined>
   /** 渲染站点专属卡片副标题、总结副标题、元信息行与布局顺序 */
   formatCard(data: ParsedLinkData, helpers: CardFormatHelpers): SiteCardSpec

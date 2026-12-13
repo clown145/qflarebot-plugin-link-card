@@ -270,6 +270,7 @@ export function normalizeSingleLine(text: string, maxChars = 160): string {
 
 export function formatCompactCount(n: number | undefined): string | undefined {
   if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return undefined
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}k`
   return String(Math.round(n))

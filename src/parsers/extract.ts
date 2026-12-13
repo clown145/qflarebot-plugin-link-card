@@ -3,11 +3,23 @@ import { GITHUB_RESERVED_OWNERS, WIKI_LANG_PATTERN } from './shared.js'
 import type { ExtractedTarget } from './types.js'
 
 /**
- * 清单预筛正则（大小写不敏感 `/i`）：精准匹配 8 大受支持平台 URL 与裸 arXiv 编号，
+ * 清单预筛正则（大小写不敏感 `/i`）：精准匹配 14 大受支持平台 URL 与裸 arXiv 编号，
  * 普通聊天与通用网页消息不命中正则、零加载插件。
  */
 export const URL_TRIGGER_REGEX_PATTERN =
-  `(?:https?:\\/\\/(?:(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|mobile\\.)?(?:x|twitter)\\.com|(?:www\\.)?(?:fxtwitter|vxtwitter|fixupx|fixvx)\\.com)\\/(?:i\\/web|[A-Za-z0-9_]+)\\/status\\/\\d+|(?:(?:www\\.|m\\.)?youtube\\.com\\/(?:watch\\?[^\\s]*v=[A-Za-z0-9_-]{11}|(?:shorts|live)\\/[A-Za-z0-9_-]{11})|youtu\\.be\\/[A-Za-z0-9_-]{11})|(?:www\\.)?huggingface\\.co\\/(?:(?:datasets|spaces)\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|papers\\/\\d{4}\\.\\d{4,5}|[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|news\\.ycombinator\\.com\\/item\\?[^\\s]*id=\\d+|${WIKI_LANG_PATTERN}(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/[^\\s#?]+|(?:www\\.)?bsky\\.app\\/profile\\/[^\\s\\/]+\\/post\\/[A-Za-z0-9]+)|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)`
+  `(?:https?:\\/\\/(?:(?:www\\.)?github\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/[A-Za-z0-9._\\/-]+|(?:(?:www\\.|mobile\\.)?(?:x|twitter)\\.com|(?:www\\.)?(?:fxtwitter|vxtwitter|fixupx|fixvx)\\.com)\\/(?:i\\/web|[A-Za-z0-9_]+)\\/status\\/\\d+|(?:(?:www\\.|m\\.)?youtube\\.com\\/(?:watch\\?[^\\s]*v=[A-Za-z0-9_-]{11}|(?:shorts|live)\\/[A-Za-z0-9_-]{11})|youtu\\.be\\/[A-Za-z0-9_-]{11})|(?:www\\.)?huggingface\\.co\\/(?:(?:datasets|spaces)\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+|papers\\/\\d{4}\\.\\d{4,5}|[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|news\\.ycombinator\\.com\\/item\\?[^\\s]*id=\\d+|${WIKI_LANG_PATTERN}(?:\\.m)?\\.wikipedia\\.org\\/wiki\\/[^\\s#?]+|(?:www\\.)?bsky\\.app\\/profile\\/[^\\s\\/]+\\/post\\/[A-Za-z0-9]+|(?:(?:www\\.)?(?:bgm|bangumi)\\.tv|(?:www\\.)?chii\\.in)\\/subject\\/\\d+|open\\.spotify\\.com\\/(?:intl-[a-z-]+\\/)?(?:track|album|playlist|episode|show|artist)\\/[A-Za-z0-9]{16,32}|(?:www\\.)?npmjs\\.com\\/package\\/(?:@[A-Za-z0-9._-]+\\/)?[A-Za-z0-9._-]+|(?:www\\.)?pypi\\.org\\/project\\/[A-Za-z0-9._-]+|(?:www\\.)?crates\\.io\\/crates\\/[A-Za-z0-9_-]+|(?:www\\.)?gitlab\\.com\\/[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)|\\barXiv:\\s*(?:\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Za-z-]+)?\\/\\d{7})(?:v\\d+)?\\b)`
+
+/** GitLab 顶级非仓库保留路径 */
+const GITLAB_RESERVED_ROOTS = new Set([
+  '-', 'admin', 'api', 'assets', 'dashboard', 'explore', 'groups', 'help',
+  'import', 'oauth', 'profile', 'projects', 'search', 'snippets', 'uploads', 'users',
+])
+
+const BANGUMI_HOSTS = new Set(['bgm.tv', 'www.bgm.tv', 'bangumi.tv', 'www.bangumi.tv', 'chii.in', 'www.chii.in'])
+const NPM_PKG_SEG_RE = /^[a-z0-9][a-z0-9._-]{0,100}$/i
+const PYPI_PKG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,100}[A-Za-z0-9])?$/
+const CRATE_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+const GITLAB_SEG_RE = /^[A-Za-z0-9_.-]{1,100}$/
 
 /** Hugging Face 顶级非模型路径黑名单 */
 const HF_RESERVED_OWNERS = new Set([
@@ -89,8 +101,12 @@ function hasPathTraversal(rawPathPart: string): boolean {
 
 function parseUrlTarget(rawToken: string): ExtractedTarget | null {
   const cleaned = stripTrailingPunctuation(rawToken)
+  // 禁止原始反斜杠：WHATWG URL 会把 http(s) URL 中的 `\` 视为 authority/路径分隔符并归一为 `/`
+  if (cleaned.includes('\\')) {
+    return null
+  }
   // 在 WHATWG new URL 折叠 `..` / `%2e%2e` / `%2f..%2f` 之前先拦截一切单/双重编码路径穿越段
-  const rawPathPart = cleaned.replace(/^https?:\/\/[^/?#]*/i, '').split(/[?#]/)[0] ?? ''
+  const rawPathPart = cleaned.replace(/^https?:\/\/[^/?#\\]*/i, '').split(/[?#]/)[0] ?? ''
   if (hasPathTraversal(rawPathPart)) {
     return null
   }
@@ -367,6 +383,170 @@ function parseUrlTarget(rawToken: string): ExtractedTarget | null {
     return null
   }
 
+  // 9. Bangumi 番组计划
+  if (BANGUMI_HOSTS.has(host)) {
+    const m = /^\/subject\/([1-9]\d{0,9})(?:\/|$)/.exec(path)
+    if (m) {
+      const subjectId = m[1]!
+      return {
+        site: 'bangumi',
+        kind: 'subject',
+        subjectId,
+        rawUrl: `https://bgm.tv/subject/${subjectId}`,
+        dedupeKey: `bangumi:subject:${subjectId}`,
+      }
+    }
+    return null
+  }
+
+  // 10. Spotify
+  if (host === 'open.spotify.com') {
+    const m = /^\/(?:intl-[a-z-]+\/)?(track|album|playlist|episode|show|artist)\/([A-Za-z0-9]{16,32})(?:\/|$)/i.exec(path)
+    if (m) {
+      const kind = m[1]!.toLowerCase() as 'track' | 'album' | 'playlist' | 'episode' | 'show' | 'artist'
+      const spotifyId = m[2]!
+      return {
+        site: 'spotify',
+        kind,
+        spotifyId,
+        rawUrl: `https://open.spotify.com/${kind}/${spotifyId}`,
+        dedupeKey: `spotify:${kind}:${spotifyId}`,
+      }
+    }
+    return null
+  }
+
+  // 11. npm（兼容普通包与 @scope/pkg）
+  if (host === 'npmjs.com' || host === 'www.npmjs.com') {
+    const segs = path.split('/').filter(Boolean)
+    if (segs[0] === 'package' && segs[1]) {
+      const s1 = safeDecodeSegment(segs[1])
+      if (s1.startsWith('@') && segs[2]) {
+        const scope = s1.slice(1)
+        const name = safeDecodeSegment(segs[2])
+        if (NPM_PKG_SEG_RE.test(scope) && NPM_PKG_SEG_RE.test(name)) {
+          const pkg = `@${scope}/${name}`
+          return {
+            site: 'npm',
+            kind: 'package',
+            pkg,
+            rawUrl: `https://www.npmjs.com/package/${pkg}`,
+            dedupeKey: `npm:${pkg.toLowerCase()}`,
+          }
+        }
+      } else if (!s1.startsWith('@') && NPM_PKG_SEG_RE.test(s1)) {
+        return {
+          site: 'npm',
+          kind: 'package',
+          pkg: s1,
+          rawUrl: `https://www.npmjs.com/package/${encodeURIComponent(s1)}`,
+          dedupeKey: `npm:${s1.toLowerCase()}`,
+        }
+      }
+    }
+    return null
+  }
+
+  // 12. PyPI
+  if (host === 'pypi.org' || host === 'www.pypi.org') {
+    const m = /^\/project\/([^/]+)(?:\/|$)/.exec(path)
+    if (m) {
+      const pkg = safeDecodeSegment(m[1]!).trim()
+      if (PYPI_PKG_RE.test(pkg)) {
+        return {
+          site: 'pypi',
+          kind: 'package',
+          pkg,
+          rawUrl: `https://pypi.org/project/${encodeURIComponent(pkg)}/`,
+          dedupeKey: `pypi:${pkg.toLowerCase()}`,
+        }
+      }
+    }
+    return null
+  }
+
+  // 13. crates.io
+  if (host === 'crates.io' || host === 'www.crates.io') {
+    const m = /^\/crates\/([^/]+)(?:\/|$)/.exec(path)
+    if (m) {
+      const name = safeDecodeSegment(m[1]!).trim()
+      if (CRATE_NAME_RE.test(name)) {
+        return {
+          site: 'crates',
+          kind: 'crate',
+          name,
+          rawUrl: `https://crates.io/crates/${encodeURIComponent(name)}`,
+          dedupeKey: `crates:${name.toLowerCase()}`,
+        }
+      }
+    }
+    return null
+  }
+
+  // 14. GitLab（支持多级子组仓库、/-/issues/:iid、/-/merge_requests/:iid）
+  if (host === 'gitlab.com' || host === 'www.gitlab.com') {
+    const segs = path.split('/').filter(Boolean)
+    if (segs.length < 2 || GITLAB_RESERVED_ROOTS.has(segs[0]!.toLowerCase())) return null
+    const dashIdx = segs.indexOf('-')
+    const rawProjectSegs = dashIdx === -1 ? segs : segs.slice(0, dashIdx)
+    if (rawProjectSegs.length < 2 || rawProjectSegs.length > 5) return null
+    const projectSegs = rawProjectSegs.map((s, idx) =>
+      idx === rawProjectSegs.length - 1 && s.endsWith('.git') ? s.slice(0, -4) : s,
+    )
+    if (projectSegs.some((s) => !GITLAB_SEG_RE.test(s) || s === '.' || s === '..')) return null
+    const projectPath = projectSegs.join('/')
+    const lowerPath = projectPath.toLowerCase()
+
+    if (dashIdx !== -1) {
+      const subKind = segs[dashIdx + 1]
+      const subId = segs[dashIdx + 2]
+      if (subKind === 'issues' && subId && /^[1-9]\d{0,9}$/.test(subId)) {
+        const iid = Number(subId)
+        return {
+          site: 'gitlab',
+          kind: 'issue',
+          projectPath,
+          iid,
+          rawUrl: `https://gitlab.com/${projectPath}/-/issues/${iid}`,
+          dedupeKey: `gitlab:${lowerPath}#${iid}`,
+        }
+      }
+      if (subKind === 'merge_requests' && subId && /^[1-9]\d{0,9}$/.test(subId)) {
+        const iid = Number(subId)
+        return {
+          site: 'gitlab',
+          kind: 'merge_request',
+          projectPath,
+          iid,
+          rawUrl: `https://gitlab.com/${projectPath}/-/merge_requests/${iid}`,
+          dedupeKey: `gitlab:${lowerPath}!${iid}`,
+        }
+      }
+      if (subKind === 'tree' || subKind === 'blob' || subKind === 'releases') {
+        if (subKind === 'releases' && segs.length > dashIdx + 2) return null
+        return {
+          site: 'gitlab',
+          kind: 'project',
+          projectPath,
+          rawUrl: `https://gitlab.com/${projectPath}`,
+          dedupeKey: `gitlab:${lowerPath}`,
+        }
+      }
+      return null
+    }
+
+    if (segs.length === 2 || segs.length === 3) {
+      return {
+        site: 'gitlab',
+        kind: 'project',
+        projectPath,
+        rawUrl: `https://gitlab.com/${projectPath}`,
+        dedupeKey: `gitlab:${lowerPath}`,
+      }
+    }
+    return null
+  }
+
   return null
 }
 
@@ -383,7 +563,7 @@ interface PositionedMatch {
 }
 
 /**
- * 从任意消息正文中提取受支持的 8 大站点链接与裸 arXiv 编号，按原文出现顺序去重并截断至上限。
+ * 从任意消息正文中提取受支持的 14 大站点链接与裸 arXiv 编号，按原文出现顺序去重并截断至上限。
  */
 export function extractTargets(text: string, config: Config, options: ExtractOptions = {}): ExtractedTarget[] {
   if (!text) return []

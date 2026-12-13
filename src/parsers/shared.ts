@@ -7,7 +7,7 @@ import {
   type MetricItem,
 } from './types.js'
 
-export const PLUGIN_USER_AGENT = 'qflarebot-plugin-link-card/0.2'
+export const PLUGIN_USER_AGENT = 'qflarebot-plugin-link-card/0.3 (https://github.com/clown145/qflarebot-plugin-link-card)'
 
 /** GitHub 顶级非仓库保留路径（同时用于 URL 提取过滤与重定向目标防误判） */
 export const GITHUB_RESERVED_OWNERS = new Set([
@@ -26,7 +26,7 @@ const ISO_DATE_RE = /^(\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))(?:$|[T\s
 const VIDEO_EXT_RE = /\.(?:mp4|m3u8|webm)$/i
 const MAX_YAML_FRONTMATTER_CHARS = 4096
 
-const PILL_METRIC_LABELS = new Set(['协议', '语言', '状态', '版本', '领域', '类型', '任务', '框架'])
+const PILL_METRIC_LABELS = new Set(['协议', '语言', '状态', '版本', '领域', '类型', '任务', '框架', '平台', 'Python'])
 
 const INLINE_STRIP_TAGS = new Set(['img', 'a', 'span', 'sub', 'sup', 'source'])
 const BLOCK_STRIP_TAGS = new Set([
@@ -63,6 +63,114 @@ export function tryParseJsonObject<T extends Record<string, unknown>>(
   } catch {
     return null
   }
+}
+
+/**
+ * 严格 O(N) 提取顶层 JSON 对象中指定键对应的完整子对象（如 PyPI 4 MB 截断响应前部的 `"info": { ... }`）。
+ * 跳过字符串字面量与转义符，精准匹配大括号配对后局部 `JSON.parse`，彻底避免截断响应失败。
+ */
+export function extractTopLevelJsonSubObject<T extends Record<string, unknown>>(
+  text: string,
+  fieldName: string,
+): T | null {
+  const n = text.length
+  let i = 0
+  while (i < n && text.charCodeAt(i) <= 32) i += 1
+  if (i >= n || text.charCodeAt(i) !== 123 /* '{' */) return null
+  i += 1
+
+  const skipWs = () => {
+    while (i < n && text.charCodeAt(i) <= 32) i += 1
+  }
+
+  const readJsonString = (): string | null => {
+    if (i >= n || text.charCodeAt(i) !== 34 /* '"' */) return null
+    const start = i
+    i += 1
+    while (i < n) {
+      const ch = text.charCodeAt(i)
+      if (ch === 92 /* '\\' */) {
+        i += 2
+        continue
+      }
+      if (ch === 34 /* '"' */) {
+        i += 1
+        try {
+          const v: unknown = JSON.parse(text.slice(start, i))
+          return typeof v === 'string' ? v : null
+        } catch {
+          return null
+        }
+      }
+      i += 1
+    }
+    return null
+  }
+
+  const skipBalanced = (): number => {
+    skipWs()
+    if (i >= n) return -1
+    const first = text.charCodeAt(i)
+    if (first === 34 /* '"' */) {
+      readJsonString()
+      return i
+    }
+    if (first === 123 /* '{' */ || first === 91 /* '[' */) {
+      let depth = 0
+      let inStr = false
+      let esc = false
+      while (i < n) {
+        const ch = text.charCodeAt(i)
+        if (inStr) {
+          if (esc) esc = false
+          else if (ch === 92) esc = true
+          else if (ch === 34) inStr = false
+        } else if (ch === 34) {
+          inStr = true
+        } else if (ch === 123 || ch === 91) {
+          depth += 1
+        } else if (ch === 125 || ch === 93) {
+          depth -= 1
+          if (depth === 0) {
+            i += 1
+            return i
+          }
+        }
+        i += 1
+      }
+      return -1
+    }
+    while (i < n) {
+      const ch = text.charCodeAt(i)
+      if (ch === 44 /* ',' */ || ch === 125 /* '}' */ || ch <= 32) break
+      i += 1
+    }
+    return i
+  }
+
+  while (i < n) {
+    skipWs()
+    if (i >= n || text.charCodeAt(i) === 125 /* '}' */) return null
+    const key = readJsonString()
+    if (key === null) return null
+    skipWs()
+    if (i >= n || text.charCodeAt(i) !== 58 /* ':' */) return null
+    i += 1
+    skipWs()
+    if (key === fieldName) {
+      if (i >= n || text.charCodeAt(i) !== 123 /* '{' */) return null
+      const objStart = i
+      const objEnd = skipBalanced()
+      if (objEnd === -1) return null
+      return tryParseJsonObject<T>(text.slice(objStart, objEnd), false)
+    }
+    if (skipBalanced() === -1) return null
+    skipWs()
+    if (i < n && text.charCodeAt(i) === 44 /* ',' */) {
+      i += 1
+    }
+  }
+  return null
 }
 
 /** 严格提取 ISO-8601 日期前缀（YYYY-MM-DD），拒绝非法日期与客户端伪造字符串。 */

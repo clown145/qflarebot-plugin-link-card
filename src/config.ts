@@ -9,6 +9,12 @@ export type SiteKind =
   | 'hackernews'
   | 'wikipedia'
   | 'bluesky'
+  | 'bangumi'
+  | 'spotify'
+  | 'npm'
+  | 'pypi'
+  | 'crates'
+  | 'gitlab'
 
 export const ALL_SITES: readonly SiteKind[] = [
   'github',
@@ -19,6 +25,12 @@ export const ALL_SITES: readonly SiteKind[] = [
   'hackernews',
   'wikipedia',
   'bluesky',
+  'bangumi',
+  'spotify',
+  'npm',
+  'pypi',
+  'crates',
+  'gitlab',
 ]
 
 export type CardLayout = 'image_and_card' | 'markdown_only'
@@ -58,7 +70,22 @@ export interface Config {
 
 export const DEFAULT_CONFIG: Config = {
   auto_parse_enabled: true,
-  enabled_sites: ['github', 'arxiv', 'twitter', 'youtube', 'huggingface', 'hackernews', 'wikipedia', 'bluesky'],
+  enabled_sites: [
+    'github',
+    'arxiv',
+    'twitter',
+    'youtube',
+    'huggingface',
+    'hackernews',
+    'wikipedia',
+    'bluesky',
+    'bangumi',
+    'spotify',
+    'npm',
+    'pypi',
+    'crates',
+    'gitlab',
+  ],
   parse_bare_arxiv: true,
   max_links_per_message: 1,
   group_dedupe_seconds: 300,
@@ -97,6 +124,12 @@ export const CONFIG_SCHEMA: JsonSchema = {
           { const: 'hackernews', title: 'Hacker News（讨论帖 / 热评）' },
           { const: 'wikipedia', title: 'Wikipedia（多语言维基百科词条）' },
           { const: 'bluesky', title: 'Bluesky（帖文 / 配图）' },
+          { const: 'bangumi', title: 'Bangumi 番组计划（动画 / 游戏 / 书籍 / 音乐条目）' },
+          { const: 'spotify', title: 'Spotify（单曲 / 专辑 / 歌单 / 播客）' },
+          { const: 'npm', title: 'npm（JavaScript / TypeScript 包）' },
+          { const: 'pypi', title: 'PyPI（Python 包）' },
+          { const: 'crates', title: 'crates.io（Rust Crate）' },
+          { const: 'gitlab', title: 'GitLab（仓库 / Issue / MR）' },
         ],
       },
       default: DEFAULT_CONFIG.enabled_sites,
@@ -129,7 +162,7 @@ export const CONFIG_SCHEMA: JsonSchema = {
         { const: 'markdown_only', title: '仅单条 Markdown 信息卡（不发封面图）' },
       ],
       title: '卡片形态',
-      description: 'QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。注意：X / YouTube / Wikipedia / Bluesky 等海外图床封面需 Bot 已配置 `publicUrl` 才能经 Worker 代理发送。',
+      description: 'QQ 富媒体图片与带按钮的 Markdown 不能合并为单条消息；推荐模式会在有封面且额度充足时先发封面图再紧跟卡片与按钮。注意：X / YouTube / Wikipedia / Bluesky / Bangumi / Spotify 等海外图床封面需 Bot 已配置 `publicUrl` 才能经 Worker 代理发送。',
       default: DEFAULT_CONFIG.card_layout,
     },
     abstract_max_chars: {

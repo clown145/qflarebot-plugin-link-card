@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { buildLinkCardMessage, buildSummaryMessage } from './card.js'
 import { DEFAULT_CONFIG } from './config.js'
 import { fetchGithubReadme, parseGithub } from './parsers/github.js'
+import { fetchGitlabReadme } from './parsers/gitlab.js'
 import { fetchHuggingFaceReadme } from './parsers/huggingface.js'
+import { fetchNpmReadme } from './parsers/npm.js'
+import { PLUGIN_USER_AGENT } from './parsers/shared.js'
 import {
   extractTargets,
   getProxyImageHostSuffixes,
@@ -13,8 +16,8 @@ import {
 
 const urlTriggerRe = new RegExp(URL_TRIGGER_REGEX_PATTERN, 'i')
 
-describe('extractTargets & trigger regex for 8 platforms', () => {
-  it('matches all 8 supported platforms including X /i/web/status & multi-part Wikipedia languages, and ignores generic URLs', () => {
+describe('extractTargets & trigger regex for 14 platforms', () => {
+  it('matches all 14 supported platforms including X /i/web/status & multi-part Wikipedia languages, and ignores generic URLs', () => {
     expect(urlTriggerRe.test('项目 https://github.com/QFlareBot/QFlareBot')).toBe(true)
     expect(urlTriggerRe.test('论文 https://arxiv.org/abs/2501.12948')).toBe(true)
     expect(urlTriggerRe.test('裸论文号 arXiv:2501.12948v2')).toBe(true)
@@ -34,6 +37,12 @@ describe('extractTargets & trigger regex for 8 platforms', () => {
     expect(urlTriggerRe.test('闽南维基 https://zh-min-nan.wikipedia.org/wiki/Tâi-oân')).toBe(true)
     expect(urlTriggerRe.test('白俄维基 https://be-tarask.wikipedia.org/wiki/Менск')).toBe(true)
     expect(urlTriggerRe.test('蓝天 https://bsky.app/profile/bsky.app/post/3l6oveex3ii2l')).toBe(true)
+    expect(urlTriggerRe.test('番组 https://bgm.tv/subject/400602')).toBe(true)
+    expect(urlTriggerRe.test('音乐 https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT')).toBe(true)
+    expect(urlTriggerRe.test('npm https://www.npmjs.com/package/hono')).toBe(true)
+    expect(urlTriggerRe.test('PyPI https://pypi.org/project/pydantic/')).toBe(true)
+    expect(urlTriggerRe.test('crates https://crates.io/crates/serde')).toBe(true)
+    expect(urlTriggerRe.test('GitLab https://gitlab.com/gitlab-org/gitlab-runner')).toBe(true)
 
     // 普通网页与非受支持站点不触发
     expect(urlTriggerRe.test('普通网页 https://example.com/blog/hello')).toBe(false)
@@ -57,6 +66,8 @@ describe('extractTargets & trigger regex for 8 platforms', () => {
     ).toEqual([])
     expect(extractTargets('https://github.com/a/b/releases/tag/x%252F%252e%252e%252Fuser', DEFAULT_CONFIG)).toEqual([])
     expect(extractTargets('https://github.com/a/b/releases/tag/x%5C..%5Cuser', DEFAULT_CONFIG)).toEqual([])
+    expect(extractTargets('https://gitlab.com\\gitlab-org\\gitlab-runner\\..\\other', DEFAULT_CONFIG)).toEqual([])
+    expect(extractTargets('https://github.com\\owner\\repo', DEFAULT_CONFIG)).toEqual([])
 
     // GitHub Issue/PR 编号拒绝 0 与超过 10 位超大数字
     expect(extractTargets('https://github.com/org/repo/issues/0', DEFAULT_CONFIG)).toEqual([])
@@ -116,7 +127,7 @@ describe('site parsers & per-site card formatting', () => {
       const url = String(input)
       if (url === 'https://api.github.com/repos/oldorg/oldrepo') {
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer tok_123')
-        expect(new Headers(init?.headers).get('user-agent')).toBe('qflarebot-plugin-link-card/0.2')
+        expect(new Headers(init?.headers).get('user-agent')).toBe(PLUGIN_USER_AGENT)
         return Response.json({
           full_name: 'neworg/newrepo',
           description: 'Renamed Cloudflare Workers Bot',
@@ -747,5 +758,273 @@ describe('site parsers & per-site card formatting', () => {
         fetchImpl: mockFetch,
       }),
     ).rejects.toThrow(ParseError)
+  })
+
+  it('extracts and parses Bangumi, Spotify, npm, PyPI (>128KB truncated), crates.io, and GitLab (project/issue/MR + lazy READMEs)', async () => {
+    const sampleLinks = [
+      'https://bgm.tv/subject/400602',
+      'https://open.spotify.com/intl-ja/track/4cOdK2wGLETKBW3PvgPWqT',
+      'https://www.npmjs.com/package/@types/node',
+      'https://pypi.org/project/botocore/',
+      'https://crates.io/crates/serde',
+      'https://gitlab.com/gitlab-org/sub/gitlab-runner/-/merge_requests/12',
+    ]
+    for (const u of sampleLinks) {
+      expect(urlTriggerRe.test(`推荐 ${u}`)).toBe(true)
+    }
+    const extracted = extractTargets(sampleLinks.join(' '), DEFAULT_CONFIG, { limit: 10 })
+    expect(extracted.map((t) => `${t.site}:${t.kind}`)).toEqual([
+      'bangumi:subject',
+      'spotify:track',
+      'npm:package',
+      'pypi:package',
+      'crates:crate',
+      'gitlab:merge_request',
+    ])
+    expect(getProxyImageHostSuffixes()).toEqual(
+      expect.arrayContaining(['.bgm.tv', '.scdn.co', '.spotifycdn.com']),
+    )
+
+    const hugePypiTail = ',"releases":{"0.0.1":[' + '"x",'.repeat(45_000) + '"end"]}}'
+    const mockFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url === 'https://api.bgm.tv/v0/subjects/400602') {
+        return Response.json({
+          id: 400602,
+          type: 2,
+          name: '葬送のフリーレン',
+          name_cn: '葬送的芙莉莲',
+          date: '2023-09-29',
+          platform: 'TV',
+          eps: 28,
+          rating: { score: 8.5, rank: 43, total: 37269 },
+          images: { medium: 'https://lain.bgm.tv/r/800/pic/cover/l/13/c5/400602.jpg' },
+          tags: [{ name: '治愈' }, { name: '奇幻' }],
+          summary: '魔法使芙莉莲的旅途。',
+        })
+      }
+      if (url.startsWith('https://open.spotify.com/oembed?')) {
+        return Response.json({
+          title: 'Never Gonna Give You Up',
+          thumbnail_url: 'https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e02',
+        })
+      }
+      if (url === 'https://registry.npmjs.org/%40types%2Fnode/latest') {
+        return Response.json({
+          name: '@types/node',
+          version: '22.0.0',
+          description: 'TypeScript definitions for node',
+          license: 'MIT',
+          author: 'DefinitelyTyped <dt@example.com>',
+          keywords: ['node', 'types', '@types/node'],
+        })
+      }
+      if (url === 'https://api.npmjs.org/downloads/point/last-week/%40types/node') {
+        return Response.json({ downloads: 98_500_000 })
+      }
+      if (url === 'https://cdn.jsdelivr.net/npm/@types/node@22.0.0/README.md') {
+        return new Response('# @types/node\nOfficial Node.js type declarations.', { status: 200 })
+      }
+      if (url === 'https://pypi.org/pypi/botocore/json') {
+        const infoObj = {
+          name: 'botocore',
+          version: '1.35.0',
+          summary: 'Low-level interface to AWS',
+          author: null,
+          author_email: 'Amazon Web Services <aws@example.com>',
+          license: 'Long multi-line license text\n'.repeat(10),
+          classifiers: ['License :: OSI Approved :: Apache Software License'],
+          requires_python: '>=3.9',
+          keywords: 'aws,botocore,sdk',
+          description: '# Botocore\nLow-level AWS SDK core.',
+        }
+        return new Response(`{"info":${JSON.stringify(infoObj)}${hugePypiTail}`, { status: 200 })
+      }
+      if (url === 'https://crates.io/api/v1/crates/serde?include=keywords,default_version,downloads') {
+        return Response.json({
+          crate: {
+            id: 'serde',
+            name: 'serde',
+            max_stable_version: null,
+            max_version: '0.0.0',
+            default_version: '1.0.230',
+            downloads: 1_900_000_000,
+            recent_downloads: 520_000_000,
+            description: 'A generic serialization framework',
+            updated_at: '2026-12-08T22:29:31Z',
+            keywords: ['serde', 'no_std', 'serialization'],
+          },
+          versions: [{ num: '1.0.230', license: 'MIT OR Apache-2.0' }],
+        })
+      }
+      if (url === 'https://gitlab.com/api/v4/projects/gitlab-org%2Fgitlab-runner') {
+        return Response.json({
+          path_with_namespace: 'gitlab-org/gitlab-runner',
+          description: 'GitLab CI/CD Runner',
+          star_count: 2603,
+          forks_count: 2820,
+          topics: ['golang', 'ci'],
+          default_branch: 'release/v17',
+          last_activity_at: '2026-12-13T02:20:59Z',
+          web_url: 'https://gitlab.com/gitlab-org/gitlab-runner',
+        })
+      }
+      if (url === 'https://gitlab.com/gitlab-org/gitlab-runner/-/raw/release/v17/README.md') {
+        return new Response('# GitLab Runner\nRuns CI/CD jobs.', { status: 200 })
+      }
+      if (url === 'https://gitlab.com/api/v4/projects/gitlab-org%2Fsub%2Fgitlab-runner/merge_requests/12') {
+        return Response.json({
+          iid: 12,
+          title: 'Fix runner cache',
+          state: 'closed',
+          draft: true,
+          author: { username: 'dev1' },
+          created_at: '2026-11-01T10:00:00Z',
+          user_notes_count: 4,
+          labels: ['bug'],
+          description: 'Fixes stale cache key.',
+        })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const bgm = await parseTarget(extracted[0]!, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    expect(bgm.data.title).toBe('葬送的芙莉莲')
+    expect(bgm.data.coverNeedsProxy).toBe(true)
+    expect(bgm.data.summaryContext).toContain('原名：葬送のフリーレン')
+    const bgmCard = buildLinkCardMessage({ id: bgm.id, data: bgm.data, config: DEFAULT_CONFIG, llmAvailable: false })
+    expect(bgmCard.markdown).toContain('*Bangumi 动画 · 2023-09-29*')
+    expect(bgmCard.markdown).toContain('评分 8.5')
+
+    const sp = await parseTarget(extracted[1]!, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    expect(sp.data.title).toBe('Never Gonna Give You Up')
+    expect(sp.data.coverNeedsProxy).toBe(true)
+    const spCard = buildLinkCardMessage({ id: sp.id, data: sp.data, config: DEFAULT_CONFIG, llmAvailable: false })
+    expect(spCard.markdown).toContain('*Spotify · 单曲*')
+
+    const npmRes = await parseTarget(extracted[2]!, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    expect(npmRes.data.title).toBe('@types/node')
+    expect(npmRes.data.author).toBe('DefinitelyTyped')
+    expect(npmRes.data.metrics).toContainEqual({ label: '版本', value: '22.0.0' })
+    expect(npmRes.data.metrics).toContainEqual({ label: '周下载', value: '98.5M' })
+    const npmReadme = await fetchNpmReadme('@types/node', '22.0.0', { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    expect(npmReadme).toContain('Official Node.js type declarations')
+
+    const pypiRes = await parseTarget(extracted[3]!, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    expect(pypiRes.data.title).toBe('botocore')
+    expect(pypiRes.data.author).toBe('Amazon Web Services')
+    expect(pypiRes.data.metrics).toContainEqual({ label: '协议', value: 'Apache Software License' })
+    expect(pypiRes.data.summaryContext).toContain('Low-level AWS SDK core')
+
+    const cr = await parseTarget(extracted[4]!, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    expect(cr.data.title).toBe('serde')
+    expect(cr.data.metrics).toContainEqual({ label: '版本', value: '1.0.230' })
+    expect(cr.data.metrics).toContainEqual({ label: '近90天下载', value: '520M' })
+    expect(cr.data.metrics).toContainEqual({ label: '总下载', value: '1.9B' })
+    expect(cr.data.metrics).toContainEqual({ label: '协议', value: 'MIT OR Apache-2.0' })
+    expect(cr.data.category).toBe('no_std / serialization')
+
+    const glMr = await parseTarget(extracted[5]!, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    expect(glMr.data.metrics).toContainEqual({ label: '状态', value: 'Closed' })
+    const glProjTarget = extractTargets('https://gitlab.com/gitlab-org/gitlab-runner', DEFAULT_CONFIG)[0]!
+    const glProj = await parseTarget(glProjTarget, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    expect(glProj.data.gitlabMeta?.defaultBranch).toBe('release/v17')
+    const glReadme = await fetchGitlabReadme('gitlab-org/gitlab-runner', 'release/v17', {
+      config: DEFAULT_CONFIG,
+      fetchImpl: mockFetch,
+    })
+    expect(glReadme).toContain('Runs CI/CD jobs')
+  })
+
+  it('handles PyPI >128KB info / PEP 639 license_expression / adversarial ReDoS author fields and Bangumi game platform dedupe', async () => {
+    const hugeDescription = 'A'.repeat(150_000)
+    const adversarialDotEmail = `a@${'.'.repeat(120_000)} b`
+    const adversarialQuotes = `x${"'".repeat(120_000)}x`
+    const adversarialDoubleQuotes = `x${'"'.repeat(80_000)}x`
+    const mockFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input)
+      if (url === 'https://pypi.org/pypi/pydantic/json') {
+        const infoObj = {
+          description: hugeDescription,
+          name: 'pydantic',
+          version: '2.10.0',
+          summary: 'Data validation using Python type hints',
+          author: 'Samuel Colvin',
+          license_expression: 'BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0',
+          requires_python: '>=3.9',
+        }
+        return new Response(`{"info":${JSON.stringify(infoObj)},"releases":{"1.0":[]}}`, { status: 200 })
+      }
+      if (url === 'https://pypi.org/pypi/redos-email/json') {
+        return Response.json({
+          info: {
+            name: 'redos-email',
+            version: '1.0.0',
+            author: null,
+            author_email: `bot@example.com, Jane Doe <jane@example.com>, ${adversarialDotEmail}`,
+          },
+        })
+      }
+      if (url === 'https://pypi.org/pypi/redos-quotes/json') {
+        return Response.json({
+          info: {
+            name: 'redos-quotes',
+            version: '1.0.0',
+            author: adversarialDoubleQuotes,
+          },
+        })
+      }
+      if (url === 'https://pypi.org/pypi/redos-squotes/json') {
+        return Response.json({
+          info: {
+            name: 'redos-squotes',
+            version: '1.0.0',
+            author: adversarialQuotes,
+          },
+        })
+      }
+      if (url === 'https://api.bgm.tv/v0/subjects/1733') {
+        return Response.json({
+          id: 1733,
+          type: 4,
+          name: 'STEINS;GATE',
+          name_cn: '命运石之门',
+          date: '2009-10-15',
+          platform: '游戏',
+          rating: { score: 9.0, rank: 12 },
+          summary: '中二病大学生偶然发明了时间机器。',
+        })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const t0 = Date.now()
+    const pydanticTarget = extractTargets('https://pypi.org/project/pydantic', DEFAULT_CONFIG)[0]!
+    const pydanticRes = await parseTarget(pydanticTarget, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    const redosEmailRes = await parseTarget(extractTargets('https://pypi.org/project/redos-email', DEFAULT_CONFIG)[0]!, {
+      config: DEFAULT_CONFIG,
+      fetchImpl: mockFetch,
+    })
+    await parseTarget(extractTargets('https://pypi.org/project/redos-quotes', DEFAULT_CONFIG)[0]!, {
+      config: DEFAULT_CONFIG,
+      fetchImpl: mockFetch,
+    })
+    await parseTarget(extractTargets('https://pypi.org/project/redos-squotes', DEFAULT_CONFIG)[0]!, {
+      config: DEFAULT_CONFIG,
+      fetchImpl: mockFetch,
+    })
+    expect(Date.now() - t0).toBeLessThan(150)
+
+    expect(pydanticRes.data.title).toBe('pydantic')
+    expect(pydanticRes.data.metrics).toContainEqual({
+      label: '协议',
+      value: 'BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0',
+    })
+    expect(redosEmailRes.data.author).toContain('Jane Doe')
+
+    const gameTarget = extractTargets('https://bgm.tv/subject/1733', DEFAULT_CONFIG)[0]!
+    const gameRes = await parseTarget(gameTarget, { config: DEFAULT_CONFIG, fetchImpl: mockFetch })
+    expect(gameRes.data.metrics).toContainEqual({ label: '类型', value: '游戏' })
+    expect(gameRes.data.metrics.find((m) => m.label === '平台')).toBeUndefined()
   })
 })

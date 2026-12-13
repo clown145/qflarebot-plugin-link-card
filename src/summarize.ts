@@ -227,7 +227,7 @@ export async function runSummaryFlow(options: SummarizeOptions): Promise<Interac
 
   let lockHeld = true
   try {
-    // 4) 按需补抓更丰富语料（如 GitHub / HuggingFace README.md），不在发卡片阶段做，节省常规流量与延迟
+    // 4) 按需补抓更丰富语料（如 GitHub / GitLab / HuggingFace / npm README.md），不在发卡片阶段做，节省常规流量与延迟
     let extraContext: string | undefined
     const siteParser = getSiteParser(card.data.site)
     if (siteParser.fetchExtraContext && !card.data.summaryContext && deadline - Date.now() > 8_000) {

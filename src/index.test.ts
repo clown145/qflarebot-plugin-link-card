@@ -196,7 +196,7 @@ afterEach(() => {
 
 describe('qflarebot-plugin-link-card end-to-end', () => {
   it('passes SDK manifest validation cleanly', () => {
-    const manifest = extractManifest({ ...plugin, version: '0.2.1' })
+    const manifest = extractManifest({ ...plugin, version: '0.3.0' })
     expect(validateManifest(manifest)).toEqual([])
   })
 

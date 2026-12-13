@@ -82,7 +82,7 @@ export function createLinkCardService(
       return {
         ok: false,
         errorCode: 'unsupported',
-        error: '未识别到受支持的链接（当前支持 GitHub、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky，或对应站点已在面板禁用）。',
+        error: '未识别到受支持的链接（当前支持 GitHub、GitLab、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky、Bangumi、Spotify、npm、PyPI、crates.io，或对应站点已在面板禁用）。',
       }
     }
     try {

@@ -19,7 +19,7 @@ export { SUMMARY_BUTTON_ID } from './card.js'
 const EVENT_BUDGET_MS = 24_000
 
 const UNSUPPORTED_HINT =
-  '未识别到受支持的链接。当前支持 GitHub、arXiv、X / Twitter、YouTube、Hugging Face、Hacker News、Wikipedia 与 Bluesky。'
+  '未识别到受支持的链接。当前支持 GitHub、GitLab、arXiv、X / Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky、Bangumi、Spotify、npm、PyPI 与 crates.io。'
 
 async function handleAutoDetect(session: Session, ctx: PluginContext<Config>): Promise<void> {
   const config = resolveConfig(ctx.config)
@@ -174,7 +174,7 @@ export default definePlugin<Config>({
   name: 'link-card',
   apiVersion: 5,
   displayName: '智能链接卡片',
-  description: '自动解析 GitHub、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky 链接并发送精炼卡片，内嵌按需「AI 总结」按钮与海外图床代理',
+  description: '自动解析 GitHub、GitLab、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky、Bangumi、Spotify、npm、PyPI、crates.io 链接并发送精炼卡片，内嵌按需「AI 总结」按钮与海外图床代理',
   permissions: ['net', 'db'],
   depends: { llm: 'optional' },
   configSchema: CONFIG_SCHEMA,
@@ -195,7 +195,7 @@ export default definePlugin<Config>({
       service: 'link-card',
       method: 'parseForTool',
       description:
-        '解析 GitHub、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia 或 Bluesky 链接，返回标题、作者、关键指标与摘要正文。仅执行只读外部查询，不会向会话发送消息。',
+        '解析 GitHub、GitLab、arXiv、X/Twitter、YouTube、Hugging Face、Hacker News、Wikipedia、Bluesky、Bangumi、Spotify、npm、PyPI 或 crates.io 链接，返回标题、作者、关键指标与摘要正文。仅执行只读外部查询，不会向会话发送消息。',
       permission: 'member',
       sideEffect: 'none',
       version: 1,

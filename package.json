@@ -1,7 +1,7 @@
 {
   "name": "qflarebot-plugin-link-card",
-  "version": "0.2.1",
-  "description": "智能链接解析卡片（GitHub / arXiv / X / YouTube / Hugging Face / HN / Wikipedia / Bluesky），内嵌按需 AI 总结按钮与 Agent 工具",
+  "version": "0.3.0",
+  "description": "智能链接解析卡片（GitHub / GitLab / arXiv / X / YouTube / Hugging Face / HN / Wikipedia / Bluesky / Bangumi / Spotify / npm / PyPI / crates.io），内嵌按需 AI 总结按钮与 Agent 工具",
   "license": "MIT",
   "type": "module",
   "exports": "./src/index.ts",

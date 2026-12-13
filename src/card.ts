@@ -252,7 +252,7 @@ export function buildHelpMessage(config: Config, llmAvailable: boolean): Outgoin
 function resolveCoverUrl(id: string, data: ParsedLinkData, publicUrl: string | undefined): string | undefined {
   if (!data.coverUrl) return undefined
   if (data.coverNeedsProxy) {
-    // 需经 Worker 代理的海外图床封面（X / YouTube / Wikipedia / Bluesky）在缺少公开域名时不直接裸发，避免必然拉图失败浪费回复额度
+    // 需经 Worker 代理的海外图床封面（X / YouTube / Wikipedia / Bluesky / Bangumi / Spotify）在缺少公开域名时不直接裸发，避免必然拉图失败浪费回复额度
     if (!publicUrl) return undefined
     return `${publicUrl.replace(/\/+$/, '')}/p/link-card/img/${encodeURIComponent(id)}`
   }

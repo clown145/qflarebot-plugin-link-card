@@ -82,7 +82,7 @@ function createBoundedStream(
 }
 
 /**
- * 仅用于代理 D1 中已登记且标记 coverNeedsProxy 的海外图床封面（如 twimg / ytimg / wikimedia / bsky）：
+ * 仅用于代理 D1 中已登记且标记 coverNeedsProxy 的海外图床封面（如 twimg / ytimg / wikimedia / bsky / bgm.tv / spotifycdn）：
  * - 按 :id 查库并校验 coverNeedsProxy 与白名单图片域，绝不构成开放代理；
  * - 强制 HTTPS（禁止协议降级）并逐跳校验重定向目标防 SSRF；
  * - 仅放行光栅图 MIME，流式强制字节上限且在流结束时才释放超时器。
